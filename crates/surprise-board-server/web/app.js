@@ -148,7 +148,18 @@
     });
   }
 
+  function openMobileSidebar() {
+    $("sidebar").classList.add("open");
+    $("sidebar-backdrop").classList.remove("hidden");
+  }
+
+  function closeMobileSidebar() {
+    $("sidebar").classList.remove("open");
+    $("sidebar-backdrop").classList.add("hidden");
+  }
+
   function openSettings(pane = "appearance") {
+    closeMobileSidebar();
     selectSettingsPane(pane);
     syncSettingsControls();
     $("settings-modal").classList.remove("hidden");
@@ -923,6 +934,7 @@
   }
 
   function openRunDetails(run) {
+    closeMobileSidebar();
     state.detailsRun = run;
     $("details-dot").style.background = getRunColor(run.run_id);
     $("details-title").textContent = run.name;
@@ -1240,6 +1252,15 @@
       }
     });
 
+    $("btn-mobile-sidebar").addEventListener("click", () => {
+      if ($("sidebar").classList.contains("open")) {
+        closeMobileSidebar();
+      } else {
+        openMobileSidebar();
+      }
+    });
+    $("sidebar-backdrop").addEventListener("click", closeMobileSidebar);
+
     $("btn-settings").addEventListener("click", () => openSettings("appearance"));
     $("btn-close-settings").addEventListener("click", closeSettings);
     $("settings-modal").addEventListener("click", (e) => {
@@ -1327,6 +1348,7 @@
           applySpotlight();
         }
         closeRunMenu();
+        closeMobileSidebar();
         closeSettings();
         closeChartModal();
         closeRunDetails();
