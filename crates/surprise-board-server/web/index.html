@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SurpriseBoard — Experiment Tracker</title>
+  <link rel="stylesheet" href="/vendor/uPlot.min.css" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-sidebar" class="icon-btn" title="Toggle sidebar">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-name">SurpriseBoard</span>
+        </div>
+        <div class="project-wrap">
+          <select id="project-select" class="select-compact" aria-label="Project"></select>
+        </div>
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="charts">Charts</button>
+          <button class="tab" data-tab="config">Config Diff</button>
+          <button class="tab" data-tab="evals">Evals</button>
+          <button class="tab" data-tab="media">Media</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div id="health-pill" class="health-pill" title="Server status">
+          <span class="dot"></span>
+          <span id="health-text">connecting…</span>
+        </div>
+        <select id="refresh-select" class="select-compact" title="Auto refresh">
+          <option value="5000" selected>Live 5s</option>
+          <option value="15000">Live 15s</option>
+          <option value="0">Manual</option>
+        </select>
+        <button id="btn-refresh" class="btn-secondary" title="Refresh now">Refresh</button>
+        <button id="btn-token" class="btn-secondary" title="Configure write/read bearer token">Token</button>
+        <button id="btn-theme" class="icon-btn" title="Toggle theme">◐</button>
+      </div>
+    </header>
+    <div class="workspace">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <input id="run-search" type="search" class="input-compact" placeholder="Filter runs, tags, group…" />
+          <div class="sidebar-actions">
+            <button id="btn-select-all" class="btn-ghost-xs">All</button>
+            <button id="btn-select-none" class="btn-ghost-xs">None</button>
+            <span id="run-count-label" class="muted-xs">0 runs</span>
+          </div>
+        </div>
+        <div id="runs-list" class="runs-list"></div>
+      </aside>
+      <main class="content">
+        <section id="view-charts" class="tab-view active">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <span class="label-xs">X-Axis</span>
+              <div class="segmented" id="xaxis-group">
+                <button class="seg active" data-xaxis="step">Step</button>
+                <button class="seg" data-xaxis="wall_clock">Wall Time</button>
+                <button class="seg" data-xaxis="env_steps">Env Steps</button>
+              </div>
+            </div>
+
+            <div class="toolbar-group">
+              <span class="label-xs">EMA <strong id="ema-val" class="mono">0.60</strong></span>
+              <input id="ema-slider" type="range" min="0" max="0.98" step="0.02" value="0.60" />
+              <label class="checkbox-xs" title="Show unsmoothed raw trace underneath">
+                <input id="chk-raw-shadow" type="checkbox" checked />
+                <span>Raw</span>
+              </label>
+            </div>
+
+            <div class="toolbar-group">
+              <input id="metric-search" type="search" class="input-compact" placeholder="Filter metrics (e.g. reward, perf)…" />
+            </div>
+
+            <div class="toolbar-group">
+              <span class="label-xs">Cols</span>
+              <div class="segmented" id="cols-group">
+                <button class="seg" data-cols="2">2</button>
+                <button class="seg active" data-cols="3">3</button>
+                <button class="seg" data-cols="4">4</button>
+              </div>
+            </div>
+
+            <div class="toolbar-group">
+              <button id="btn-reset-zoom" class="btn-secondary">Reset Zoom</button>
+            </div>
+          </div>
+
+          <div id="charts-container" class="charts-sections"></div>
+        </section>
+        <section id="view-config" class="tab-view">
+          <div class="toolbar">
+            <label class="checkbox-xs">
+              <input id="chk-diff-only" type="checkbox" checked />
+              <span>Only show differing keys</span>
+            </label>
+            <input id="config-search" type="search" class="input-compact" placeholder="Filter config keys…" />
+          </div>
+          <div id="config-container" class="table-wrap"></div>
+        </section>
+        <section id="view-evals" class="tab-view">
+          <div class="toolbar">
+            <span class="label-xs">Deterministic evaluation snapshots across selected runs</span>
+          </div>
+          <div id="evals-container" class="table-wrap"></div>
+        </section>
+        <section id="view-media" class="tab-view">
+          <div class="toolbar">
+            <button id="btn-sync-play" class="btn-secondary">Play All</button>
+            <button id="btn-sync-pause" class="btn-secondary">Pause All</button>
+            <button id="btn-sync-restart" class="btn-secondary">Restart All</button>
+            <span class="muted-xs">Side-by-side rollout comparison for selected runs</span>
+          </div>
+          <div id="media-container" class="media-grid"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <div id="chart-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <span id="modal-chart-title" class="mono"></span>
+        <button id="btn-close-modal" class="icon-btn">✕</button>
+      </div>
+      <div id="modal-chart-body" class="modal-chart-body"></div>
+    </div>
+  </div>
+  <div id="token-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-narrow">
+      <div class="modal-header">
+        <span>API Bearer Token</span>
+        <button id="btn-close-token" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-xs">Stored locally in your browser (<code>localStorage</code>). Needed to rename/edit/delete runs, or to view when read auth is enabled.</p>
+        <input id="token-input" type="password" class="input-full" placeholder="Paste SURPRISE_BOARD_TOKEN…" />
+        <div class="modal-footer">
+          <button id="btn-clear-token" class="btn-secondary">Clear</button>
+          <button id="btn-save-token" class="btn-primary">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="edit-run-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-narrow">
+      <div class="modal-header">
+        <span>Edit Run</span>
+        <button id="btn-close-edit" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="edit-run-id" />
+        <label class="field-label">Name</label>
+        <input id="edit-run-name" type="text" class="input-full" />
+        <label class="field-label">Group</label>
+        <input id="edit-run-group" type="text" class="input-full" placeholder="optional" />
+        <label class="field-label">Tags (comma separated)</label>
+        <input id="edit-run-tags" type="text" class="input-full" placeholder="rp1, baseline" />
+        <label class="field-label">Notes</label>
+        <textarea id="edit-run-notes" rows="3" class="input-full"></textarea>
+        <div class="modal-footer">
+          <button id="btn-delete-run" class="btn-danger">Delete Run</button>
+          <button id="btn-save-run" class="btn-primary">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/uPlot.iife.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

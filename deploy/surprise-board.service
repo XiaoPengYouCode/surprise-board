@@ -1,0 +1,28 @@
+[Unit]
+Description=SurpriseBoard Experiment Tracking Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+Environment=HOME=/home/ubuntu
+Environment=XDG_CONFIG_HOME=/home/ubuntu/.config
+Environment=XDG_DATA_HOME=/home/ubuntu/.local/share
+Environment=XDG_STATE_HOME=/home/ubuntu/.local/state
+EnvironmentFile=/home/ubuntu/.config/surprise-board/server.env
+WorkingDirectory=/home/ubuntu/.local/share/surprise-board
+ExecStart=/home/ubuntu/.local/bin/surprise-board-server
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/ubuntu/.local/share/surprise-board /home/ubuntu/.local/state/surprise-board
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=surprise-board
+
+[Install]
+WantedBy=multi-user.target
