@@ -135,12 +135,16 @@
 
   function openMobileSidebar() {
     $("sidebar").classList.add("open");
-    $("sidebar-backdrop").classList.remove("hidden");
+    $("sidebar-backdrop").classList.add("open");
   }
 
   function closeMobileSidebar() {
     $("sidebar").classList.remove("open");
-    $("sidebar-backdrop").classList.add("hidden");
+    $("sidebar-backdrop").classList.remove("open");
+  }
+
+  function isMobileViewport() {
+    return window.matchMedia("(max-width: 768px)").matches;
   }
 
   function openSettings(pane = "appearance") {
@@ -161,7 +165,9 @@
     document.querySelectorAll(".settings-pane").forEach((p) => {
       p.classList.toggle("active", p.dataset.pane === pane);
     });
-    $("settings-pane-title").textContent = PANE_TITLES[pane] || "Settings";
+    $("settings-pane-title").textContent = isMobileViewport()
+      ? "Settings"
+      : (PANE_TITLES[pane] || "Settings");
   }
 
   function fallbackColor(runId) {
@@ -575,17 +581,17 @@
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
           ticks: { show: false },
-          font: '10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
+          font: '11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
           values: (_, ticks) => ticks.map(formatAxisX),
-          size: 24,
+          size: 26,
         },
         {
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
           ticks: { show: false },
-          font: '10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
+          font: '11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
           values: (_, ticks) => ticks.map(formatNum),
-          size: 48,
+          size: 52,
         },
       ],
       focus: { alpha: 0.16 },
@@ -880,7 +886,9 @@
     host.addEventListener("mouseenter", () => { ref.hovered = true; });
     host.addEventListener("mouseleave", () => { ref.hovered = false; hideTooltip(); });
 
-    const opts = makeChartOptions(body.clientWidth - 40 || 940, 460, seriesCfg, ref, true);
+    const pad = isMobileViewport() ? 28 : 40;
+    const modalH = isMobileViewport() ? 270 : 460;
+    const opts = makeChartOptions(body.clientWidth - pad || 320, modalH, seriesCfg, ref, true);
     state.modalChart = { plot: new uPlot(opts, data, host), ref };
   }
 
