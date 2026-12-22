@@ -8,8 +8,13 @@
   ];
   const MAX_POINTS = 1000;
   const DELTA_CAP = 1200;
-  const REFRESH_MS = 5000;
   const CHART_H = 185;
+  const PANE_TITLES = {
+    appearance: "Appearance",
+    charts: "Charts",
+    sync: "Refresh",
+    access: "Access",
+  };
 
   function loadSavedColors() {
     try {
@@ -26,13 +31,20 @@
 
   const state = {
     token: localStorage.getItem("sb_token") || "",
-    theme: localStorage.getItem("sb_theme") || "light",
+    themePref: localStorage.getItem("sb_theme_pref") || "light",
+    resolvedTheme: "light",
     currentProject: "",
     runs: [],
     selectedRunIds: new Set(),
     runColorMap: loadSavedColors(),
     colorCursor: 0,
-    xAxis: "step",
+    xAxis: localStorage.getItem("sb_xaxis") || "step",
+    cols: parseInt(localStorage.getItem("sb_cols") || "4", 10) || 4,
+    refreshMs: (() => {
+      const raw = localStorage.getItem("sb_refresh_ms");
+      return raw === null ? 5000 : parseInt(raw, 10);
+    })(),
+    refreshTimer: null,
     metricFilter: "",
     collapsedSections: new Set(),
     metricsData: null,
@@ -50,6 +62,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  const mediaDark = window.matchMedia("(prefers-color-scheme: dark)");
 
   function authHeaders(extra = {}) {
     const h = { ...extra };
@@ -63,7 +76,7 @@
       headers: authHeaders(options.headers || {}),
     });
     if (res.status === 401) {
-      openTokenModal();
+      openSettings("access");
       throw new Error("Unauthorized");
     }
     if (!res.ok) {
@@ -73,11 +86,81 @@
     return res.json();
   }
 
-  function applyTheme(theme) {
-    state.theme = theme;
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("sb_theme", theme);
-    if (state.metricsData) syncAllCharts(true);
+  function resolveTheme(pref) {
+    if (pref === "system") return mediaDark.matches ? "dark" : "light";
+    return pref === "dark" ? "dark" : "light";
+  }
+
+  function applyThemePref(pref) {
+    state.themePref = pref;
+    localStorage.setItem("sb_theme_pref", pref);
+    const next = resolveTheme(pref);
+    const changed = next !== state.resolvedTheme;
+    state.resolvedTheme = next;
+    document.documentElement.setAttribute("data-theme", next);
+    syncSettingsControls();
+    if (changed && state.metricsData) syncAllCharts(true);
+  }
+
+  function applyCols(cols) {
+    state.cols = cols;
+    localStorage.setItem("sb_cols", String(cols));
+    document.querySelectorAll(".grid").forEach((g) => {
+      g.className = `grid cols-${cols}`;
+    });
+    syncSettingsControls();
+    requestAnimationFrame(resizeAllCharts);
+  }
+
+  function applyRefreshMs(ms) {
+    state.refreshMs = ms;
+    localStorage.setItem("sb_refresh_ms", String(ms));
+    if (state.refreshTimer) {
+      clearInterval(state.refreshTimer);
+      state.refreshTimer = null;
+    }
+    if (ms > 0) {
+      state.refreshTimer = setInterval(() => {
+        if (!document.hidden) loadAll(false, false).catch(() => {});
+      }, ms);
+    }
+    syncSettingsControls();
+  }
+
+  function syncSettingsControls() {
+    document.querySelectorAll("#theme-group .seg").forEach((b) => {
+      b.classList.toggle("active", b.dataset.themeOpt === state.themePref);
+    });
+    document.querySelectorAll("#xaxis-group .seg").forEach((b) => {
+      b.classList.toggle("active", b.dataset.xaxis === state.xAxis);
+    });
+    document.querySelectorAll("#cols-group .seg").forEach((b) => {
+      b.classList.toggle("active", parseInt(b.dataset.cols, 10) === state.cols);
+    });
+    document.querySelectorAll("#refresh-group .seg").forEach((b) => {
+      b.classList.toggle("active", parseInt(b.dataset.refresh, 10) === state.refreshMs);
+    });
+  }
+
+  function openSettings(pane = "appearance") {
+    $("token-input").value = state.token;
+    selectSettingsPane(pane);
+    syncSettingsControls();
+    $("settings-modal").classList.remove("hidden");
+  }
+
+  function closeSettings() {
+    $("settings-modal").classList.add("hidden");
+  }
+
+  function selectSettingsPane(pane) {
+    document.querySelectorAll(".settings-nav-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.pane === pane);
+    });
+    document.querySelectorAll(".settings-pane").forEach((p) => {
+      p.classList.toggle("active", p.dataset.pane === pane);
+    });
+    $("settings-pane-title").textContent = PANE_TITLES[pane] || "Settings";
   }
 
   function getRunColor(runId) {
@@ -253,9 +336,7 @@
     const inp = document.createElement("input");
     inp.type = "color";
     inp.value = current;
-    inp.addEventListener("input", (e) => {
-      setRunColor(runId, e.target.value);
-    });
+    inp.addEventListener("input", (e) => setRunColor(runId, e.target.value));
     inp.addEventListener("change", closeColorPopover);
     wrap.appendChild(inp);
     pop.appendChild(wrap);
@@ -412,7 +493,7 @@
       aligned.map((a) => `${a.runId}:${getRunColor(a.runId)}`).join(","),
       state.xAxis,
       xs.length <= 2 ? "p" : "l",
-      state.theme,
+      state.resolvedTheme,
     ].join("|");
 
     slot.data = data;
@@ -530,7 +611,7 @@
       const bodyInner = document.createElement("div");
       bodyInner.className = "section-body-inner";
       const grid = document.createElement("div");
-      grid.className = "grid";
+      grid.className = `grid cols-${state.cols}`;
 
       bodyInner.appendChild(grid);
       bodyWrap.appendChild(bodyInner);
@@ -547,7 +628,7 @@
         const chead = document.createElement("div");
         chead.className = "card-head";
         chead.innerHTML = `<span class="card-title" title="${escapeHtml(metricKey)}">${escapeHtml(shortTitle)}</span>`
-          + `<div class="card-right"><span class="card-val"></span><button class="card-expand" title="Expand">⤢</button></div>`;
+          + `<div class="card-right"><span class="card-val"></span><button type="button" class="card-expand" title="Expand">⤢</button></div>`;
         chead.querySelector(".card-expand").addEventListener("click", () => openChartModal(metricKey));
 
         const valEl = chead.querySelector(".card-val");
@@ -653,12 +734,6 @@
   function closeRunDrawer() {
     $("run-drawer").classList.add("hidden");
     state.drawerRunId = null;
-  }
-
-  function openTokenModal() {
-    $("token-input").value = state.token;
-    $("token-modal").classList.remove("hidden");
-    $("token-input").focus();
   }
 
   function renderRunsList() {
@@ -925,14 +1000,58 @@
       state.pointer.y = e.clientY;
     });
 
+    mediaDark.addEventListener("change", () => {
+      if (state.themePref === "system") applyThemePref("system");
+    });
+
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#color-popover") && !e.target.closest(".run-swatch")) {
         closeColorPopover();
       }
     });
 
-    $("btn-theme").addEventListener("click", () => {
-      applyTheme(state.theme === "dark" ? "light" : "dark");
+    $("btn-settings").addEventListener("click", () => openSettings("appearance"));
+    $("btn-close-settings").addEventListener("click", closeSettings);
+    $("settings-modal").addEventListener("click", (e) => {
+      if (e.target === $("settings-modal")) closeSettings();
+    });
+
+    document.querySelectorAll(".settings-nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => selectSettingsPane(btn.dataset.pane));
+    });
+
+    document.querySelectorAll("#theme-group .seg").forEach((btn) => {
+      btn.addEventListener("click", () => applyThemePref(btn.dataset.themeOpt));
+    });
+
+    document.querySelectorAll("#xaxis-group .seg").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.xAxis = btn.dataset.xaxis;
+        localStorage.setItem("sb_xaxis", state.xAxis);
+        state.zoomRange = null;
+        $("btn-reset-zoom").classList.add("hidden");
+        syncSettingsControls();
+        syncChartsData(true).catch(console.error);
+      });
+    });
+
+    document.querySelectorAll("#cols-group .seg").forEach((btn) => {
+      btn.addEventListener("click", () => applyCols(parseInt(btn.dataset.cols, 10)));
+    });
+
+    document.querySelectorAll("#refresh-group .seg").forEach((btn) => {
+      btn.addEventListener("click", () => applyRefreshMs(parseInt(btn.dataset.refresh, 10)));
+    });
+
+    $("btn-save-token").addEventListener("click", () => {
+      state.token = $("token-input").value.trim();
+      if (state.token) {
+        localStorage.setItem("sb_token", state.token);
+      } else {
+        localStorage.removeItem("sb_token");
+      }
+      closeSettings();
+      loadAll(true, true).catch(console.error);
     });
 
     $("project-select").addEventListener("change", (e) => {
@@ -940,17 +1059,6 @@
       state.selectedRunIds.clear();
       resetMetricCache();
       loadAll(true, true).catch(console.error);
-    });
-
-    document.querySelectorAll("#xaxis-group .seg").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#xaxis-group .seg").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.xAxis = btn.dataset.xaxis;
-        state.zoomRange = null;
-        $("btn-reset-zoom").classList.add("hidden");
-        syncChartsData(true).catch(console.error);
-      });
     });
 
     $("metric-search").addEventListener("input", (e) => {
@@ -983,29 +1091,23 @@
       }
     });
 
-    $("btn-close-token").addEventListener("click", () => $("token-modal").classList.add("hidden"));
-    $("btn-save-token").addEventListener("click", () => {
-      state.token = $("token-input").value.trim();
-      localStorage.setItem("sb_token", state.token);
-      $("token-modal").classList.add("hidden");
-      loadAll(true, true).catch(console.error);
-    });
-
     window.addEventListener("resize", resizeAllCharts);
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
+      if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        openSettings("appearance");
+      } else if (e.key === "Escape") {
         closeColorPopover();
+        closeSettings();
         closeChartModal();
         closeRunDrawer();
-        $("token-modal").classList.add("hidden");
       }
     });
   }
 
-  applyTheme(state.theme);
+  applyThemePref(state.themePref);
   bindEvents();
+  syncSettingsControls();
   loadAll(true, true).catch(console.error);
-  setInterval(() => {
-    if (!document.hidden) loadAll(false, false).catch(() => {});
-  }, REFRESH_MS);
+  applyRefreshMs(state.refreshMs);
 })();
