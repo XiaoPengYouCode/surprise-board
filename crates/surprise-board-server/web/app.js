@@ -29,7 +29,6 @@
       return raw === null ? 5000 : parseInt(raw, 10);
     })(),
     refreshTimer: null,
-    groupByStatus: localStorage.getItem("sb_group_status") !== "false",
     metricFilter: "",
     collapsedSections: new Set(),
     metricsData: null,
@@ -42,6 +41,7 @@
     modalMetricKey: null,
     detailsRun: null,
     menuRunId: null,
+    colorMenuRunId: null,
     hoveredRunId: null,
     pinnedRunId: null,
     zoomRange: null,
@@ -425,31 +425,70 @@
     syncChartsData(false).catch(console.error);
   }
 
-  function openRunsOptionsMenu(anchorEl) {
-    const menu = $("runs-options-menu");
-    if (!menu.classList.contains("hidden")) {
-      closeRunsOptionsMenu();
+  function buildColorGrid(runId, onDone) {
+    const currentColor = getRunColor(runId);
+    const cGrid = document.createElement("div");
+    cGrid.className = "menu-colors-grid";
+
+    for (const c of PALETTE) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "color-opt" + (c.toLowerCase() === currentColor.toLowerCase() ? " active" : "");
+      btn.style.background = c;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onDone();
+        persistRunColor(runId, c);
+      });
+      cGrid.appendChild(btn);
+    }
+
+    const wrap = document.createElement("label");
+    wrap.className = "color-custom-wrap";
+    wrap.title = "Custom color";
+    const inp = document.createElement("input");
+    inp.type = "color";
+    inp.value = currentColor;
+    inp.addEventListener("input", (e) => applyLocalRunColor(runId, e.target.value));
+    inp.addEventListener("change", (e) => {
+      onDone();
+      persistRunColor(runId, e.target.value);
+    });
+    wrap.appendChild(inp);
+    cGrid.appendChild(wrap);
+    return cGrid;
+  }
+
+  function openColorMenu(run, anchorEl) {
+    const menu = $("color-menu");
+    if (state.colorMenuRunId === run.run_id && !menu.classList.contains("hidden")) {
+      closeColorMenu();
       return;
     }
     closeRunMenu();
-    $("opt-group-status-check").classList.toggle("hidden", !state.groupByStatus);
+    state.colorMenuRunId = run.run_id;
+    menu.innerHTML = "";
+    menu.appendChild(buildColorGrid(run.run_id, closeColorMenu));
     menu.classList.remove("hidden");
-    $("btn-runs-options").classList.add("open");
+
     const rect = anchorEl.getBoundingClientRect();
     const mRect = menu.getBoundingClientRect();
-    const left = Math.min(rect.right - mRect.width, window.innerWidth - mRect.width - 12);
-    const top = Math.min(rect.bottom + 6, window.innerHeight - mRect.height - 12);
+    let left = Math.min(rect.left, window.innerWidth - mRect.width - 12);
+    let top = rect.bottom + 6;
+    if (top + mRect.height > window.innerHeight - 12) {
+      top = rect.top - mRect.height - 6;
+    }
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;
   }
 
-  function closeRunsOptionsMenu() {
-    $("runs-options-menu").classList.add("hidden");
-    $("btn-runs-options").classList.remove("open");
+  function closeColorMenu() {
+    $("color-menu").classList.add("hidden");
+    state.colorMenuRunId = null;
   }
 
   function openRunMenu(run, anchorEl) {
-    closeRunsOptionsMenu();
+    closeColorMenu();
     const menu = $("run-menu");
     if (state.menuRunId === run.run_id && !menu.classList.contains("hidden")) {
       closeRunMenu();
@@ -459,7 +498,6 @@
     const isSelected = state.selectedRunIds.has(run.run_id);
     const isPinned = state.pinnedRunId === run.run_id;
     const canSpotlight = isSelected && state.selectedRunIds.size >= 2;
-    const currentColor = getRunColor(run.run_id);
     const stepStr = run.last_step != null ? `step ${run.last_step}` : "starting";
     const wallStr = formatDuration(run.last_wall_s);
 
@@ -531,38 +569,8 @@
     const cLabel = document.createElement("div");
     cLabel.className = "menu-colors-label";
     cLabel.textContent = "Color";
-    const cGrid = document.createElement("div");
-    cGrid.className = "menu-colors-grid";
-
-    for (const c of PALETTE) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "color-opt" + (c.toLowerCase() === currentColor.toLowerCase() ? " active" : "");
-      btn.style.background = c;
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        closeRunMenu();
-        persistRunColor(run.run_id, c);
-      });
-      cGrid.appendChild(btn);
-    }
-
-    const wrap = document.createElement("label");
-    wrap.className = "color-custom-wrap";
-    wrap.title = "Custom color";
-    const inp = document.createElement("input");
-    inp.type = "color";
-    inp.value = currentColor;
-    inp.addEventListener("input", (e) => applyLocalRunColor(run.run_id, e.target.value));
-    inp.addEventListener("change", (e) => {
-      closeRunMenu();
-      persistRunColor(run.run_id, e.target.value);
-    });
-    wrap.appendChild(inp);
-    cGrid.appendChild(wrap);
-
     colorsBlock.appendChild(cLabel);
-    colorsBlock.appendChild(cGrid);
+    colorsBlock.appendChild(buildColorGrid(run.run_id, closeRunMenu));
     menu.appendChild(colorsBlock);
 
     const sep2 = document.createElement("div");
@@ -1029,11 +1037,11 @@
       + (activeId && run.run_id === activeId ? " focused" : "");
 
     const indicator = isRunning
-      ? `<svg class="run-ring" viewBox="0 0 12 12" style="color:${color}"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.22"/><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="18.5 8"/></svg>`
+      ? `<svg class="run-ring" viewBox="0 0 16 16" style="color:${color}"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="2.1" opacity="0.22"/><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="24.5 11"/></svg>`
       : `<span class="run-swatch" style="background:${color};color:${color}"></span>`;
 
     row.innerHTML = `
-      <button type="button" class="run-swatch-btn" aria-label="Toggle visibility" title="${selected ? "Hide from charts" : "Show on charts"}">${indicator}</button>
+      <button type="button" class="run-swatch-btn" aria-label="Change color" title="Change color">${indicator}</button>
       <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>`;
 
     row.addEventListener("mouseenter", () => {
@@ -1050,9 +1058,7 @@
 
     row.querySelector(".run-swatch-btn").addEventListener("click", (e) => {
       e.stopPropagation();
-      closeRunMenu();
-      closeRunsOptionsMenu();
-      toggleRunSelection(run.run_id);
+      openColorMenu(run, e.currentTarget);
     });
 
     row.addEventListener("click", (e) => {
@@ -1073,27 +1079,6 @@
 
     const activeId = activeSpotlightRunId();
     list.innerHTML = "";
-
-    const running = state.runs.filter((r) => r.state === "running");
-    const others = state.runs.filter((r) => r.state !== "running");
-
-    if (state.groupByStatus && running.length > 0) {
-      const grpRun = document.createElement("div");
-      grpRun.className = "runs-group";
-      grpRun.innerHTML = `<div class="runs-group-title">Running</div>`;
-      for (const run of running) grpRun.appendChild(buildRunRow(run, activeId));
-      list.appendChild(grpRun);
-
-      if (others.length > 0) {
-        const grpPrev = document.createElement("div");
-        grpPrev.className = "runs-group";
-        grpPrev.innerHTML = `<div class="runs-group-title">Previous</div>`;
-        for (const run of others) grpPrev.appendChild(buildRunRow(run, activeId));
-        list.appendChild(grpPrev);
-      }
-      return;
-    }
-
     for (const run of state.runs) {
       list.appendChild(buildRunRow(run, activeId));
     }
@@ -1317,21 +1302,9 @@
       if (!e.target.closest("#run-menu") && !e.target.closest(".run-row")) {
         closeRunMenu();
       }
-      if (!e.target.closest("#runs-options-menu") && !e.target.closest("#btn-runs-options")) {
-        closeRunsOptionsMenu();
+      if (!e.target.closest("#color-menu") && !e.target.closest(".run-swatch-btn")) {
+        closeColorMenu();
       }
-    });
-
-    $("btn-runs-options").addEventListener("click", (e) => {
-      e.stopPropagation();
-      openRunsOptionsMenu(e.currentTarget);
-    });
-    $("btn-opt-group-status").addEventListener("click", (e) => {
-      e.stopPropagation();
-      state.groupByStatus = !state.groupByStatus;
-      localStorage.setItem("sb_group_status", String(state.groupByStatus));
-      closeRunsOptionsMenu();
-      renderRunsList();
     });
 
     $("btn-mobile-sidebar").addEventListener("click", () => {
@@ -1426,7 +1399,7 @@
           applySpotlight();
         }
         closeRunMenu();
-        closeRunsOptionsMenu();
+        closeColorMenu();
         closeMobileSidebar();
         closeSettings();
         closeChartModal();
