@@ -74,6 +74,7 @@ pub struct InitBuilder {
     tags: Vec<String>,
     config: Value,
     host: Option<String>,
+    color: Option<String>,
     mode: Option<RunMode>,
     server_url: Option<String>,
     token: Option<String>,
@@ -93,6 +94,7 @@ impl InitBuilder {
             tags: Vec::new(),
             config: Value::Object(serde_json::Map::new()),
             host: None,
+            color: None,
             mode: None,
             server_url: None,
             token: None,
@@ -144,6 +146,12 @@ impl InitBuilder {
     #[must_use]
     pub fn host(mut self, host: impl Into<String>) -> Self {
         self.host = Some(host.into());
+        self
+    }
+
+    #[must_use]
+    pub fn color(mut self, color: impl Into<String>) -> Self {
+        self.color = Some(color.into());
         self
     }
 
@@ -346,6 +354,7 @@ impl InitBuilder {
             tags: self.tags,
             config: self.config,
             host,
+            color: self.color,
         })?;
 
         let web_url = Some(format!(

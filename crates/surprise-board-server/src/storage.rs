@@ -59,6 +59,11 @@ pub struct NewMediaRecord<'a> {
     pub rel_path: &'a str,
 }
 
+const DEFAULT_PALETTE: [&str; 11] = [
+    "#2563eb", "#0d9488", "#d97706", "#e11d48", "#7c3aed", "#059669", "#ea580c", "#0284c7",
+    "#db2777", "#4f46e5", "#64748b",
+];
+
 struct RunEditRow {
     name: String,
     group: Option<String>,
@@ -66,6 +71,7 @@ struct RunEditRow {
     tags_json: String,
     state: String,
     config_json: String,
+    color: Option<String>,
 }
 
 struct MediaDbRow {
@@ -177,14 +183,21 @@ impl Storage {
             });
         }
 
+        let color = if let Some(c) = &req.color {
+            Some(validate_color(c)?)
+        } else {
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))?;
+            let idx = usize::try_from(count).unwrap_or(0) % DEFAULT_PALETTE.len();
+            Some(DEFAULT_PALETTE[idx].to_owned())
+        };
         let tags_json = serde_json::to_string(&req.tags)?;
         let config_json = serde_json::to_string(&req.config)?;
         tx.execute(
             "INSERT INTO runs (
-                run_id, project, name, group_name, notes, tags_json, state, host,
+                run_id, project, name, group_name, notes, tags_json, state, host, color,
                 config_json, summary_json, created_at, updated_at, last_heartbeat_at,
                 last_step, last_wall_s, last_env_steps
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '{}', ?10, ?10, ?10, NULL, 0.0, 0)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '{}', ?11, ?11, ?11, NULL, 0.0, 0)",
             params![
                 run_id.as_str(),
                 req.project.as_str(),
@@ -194,6 +207,7 @@ impl Storage {
                 tags_json,
                 RunState::Running.as_str(),
                 req.host.as_deref(),
+                color.as_deref(),
                 config_json,
                 now
             ],
@@ -221,7 +235,7 @@ impl Storage {
 
         let existing: Option<RunEditRow> = tx
             .query_row(
-                "SELECT name, group_name, notes, tags_json, state, config_json
+                "SELECT name, group_name, notes, tags_json, state, config_json, color
                  FROM runs WHERE run_id = ?1",
                 params![run_id.as_str()],
                 |row| {
@@ -232,6 +246,7 @@ impl Storage {
                         tags_json: row.get(3)?,
                         state: row.get(4)?,
                         config_json: row.get(5)?,
+                        color: row.get(6)?,
                     })
                 },
             )
@@ -275,10 +290,15 @@ impl Storage {
             cur.config_json
         };
 
+        let next_color = match &req.color {
+            Some(c) => Some(validate_color(c)?),
+            None => cur.color,
+        };
+
         tx.execute(
             "UPDATE runs
              SET name = ?2, group_name = ?3, notes = ?4, tags_json = ?5,
-                 state = ?6, config_json = ?7, updated_at = ?8
+                 state = ?6, config_json = ?7, color = ?8, updated_at = ?9
              WHERE run_id = ?1",
             params![
                 run_id.as_str(),
@@ -288,6 +308,7 @@ impl Storage {
                 next_tags_json,
                 next_state,
                 next_cfg_json,
+                next_color,
                 now
             ],
         )?;
@@ -635,7 +656,7 @@ impl Storage {
         let conn = self.readers.get()?;
         let sql = if project.is_some() {
             "SELECT r.run_id, r.project, r.name, r.group_name, r.notes, r.tags_json, r.state, r.host,
-                    r.created_at, r.updated_at, r.last_heartbeat_at, r.last_step, r.last_wall_s,
+                    r.color, r.created_at, r.updated_at, r.last_heartbeat_at, r.last_step, r.last_wall_s,
                     r.last_env_steps, r.config_json, r.summary_json,
                     (SELECT COUNT(*) FROM media_records m WHERE m.run_id = r.run_id),
                     (SELECT COUNT(*) FROM eval_records e WHERE e.run_id = r.run_id)
@@ -644,7 +665,7 @@ impl Storage {
              ORDER BY r.created_at DESC"
         } else {
             "SELECT r.run_id, r.project, r.name, r.group_name, r.notes, r.tags_json, r.state, r.host,
-                    r.created_at, r.updated_at, r.last_heartbeat_at, r.last_step, r.last_wall_s,
+                    r.color, r.created_at, r.updated_at, r.last_heartbeat_at, r.last_step, r.last_wall_s,
                     r.last_env_steps, r.config_json, r.summary_json,
                     (SELECT COUNT(*) FROM media_records m WHERE m.run_id = r.run_id),
                     (SELECT COUNT(*) FROM eval_records e WHERE e.run_id = r.run_id)
@@ -666,7 +687,7 @@ impl Storage {
         let conn = self.readers.get()?;
         conn.query_row(
             "SELECT r.run_id, r.project, r.name, r.group_name, r.notes, r.tags_json, r.state, r.host,
-                    r.created_at, r.updated_at, r.last_heartbeat_at, r.last_step, r.last_wall_s,
+                    r.color, r.created_at, r.updated_at, r.last_heartbeat_at, r.last_step, r.last_wall_s,
                     r.last_env_steps, r.config_json, r.summary_json,
                     (SELECT COUNT(*) FROM media_records m WHERE m.run_id = r.run_id),
                     (SELECT COUNT(*) FROM eval_records e WHERE e.run_id = r.run_id)
@@ -1072,6 +1093,7 @@ fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
             tags_json         TEXT NOT NULL DEFAULT '[]',
             state             TEXT NOT NULL DEFAULT 'running',
             host              TEXT,
+            color             TEXT,
             config_json       TEXT NOT NULL DEFAULT '{}',
             summary_json      TEXT NOT NULL DEFAULT '{}',
             created_at        INTEGER NOT NULL,
@@ -1124,7 +1146,35 @@ fn run_migrations(conn: &Connection) -> Result<(), rusqlite::Error> {
             created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_media_run_step ON media_records(run_id, step);",
-    )
+    )?;
+    let _ = conn.execute("ALTER TABLE runs ADD COLUMN color TEXT", []);
+    let missing: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT run_id FROM runs WHERE color IS NULL ORDER BY created_at ASC")?;
+        stmt.query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for (idx, run_id) in missing.into_iter().enumerate() {
+        let c = DEFAULT_PALETTE[idx % DEFAULT_PALETTE.len()];
+        conn.execute(
+            "UPDATE runs SET color = ?2 WHERE run_id = ?1",
+            params![run_id, c],
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_color(raw: &str) -> Result<String, StorageError> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix('#')
+        .ok_or_else(|| StorageError::InvalidInput("color must be #RRGGBB hex".into()))?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(StorageError::InvalidInput(
+            "color must be #RRGGBB hex".into(),
+        ));
+    }
+    Ok(trimmed.to_ascii_lowercase())
 }
 
 fn load_key_cache(conn: &Connection) -> Result<KeyCache, rusqlite::Error> {
@@ -1146,11 +1196,11 @@ fn parse_run_summary_row(row: &rusqlite::Row<'_>) -> Result<RunSummary, rusqlite
     let project_raw: String = row.get(1)?;
     let tags_raw: String = row.get(5)?;
     let state_raw: String = row.get(6)?;
-    let env_steps_i64: i64 = row.get(13)?;
-    let config_raw: String = row.get(14)?;
-    let summary_raw: String = row.get(15)?;
-    let media_count_i64: i64 = row.get(16)?;
-    let eval_count_i64: i64 = row.get(17)?;
+    let env_steps_i64: i64 = row.get(14)?;
+    let config_raw: String = row.get(15)?;
+    let summary_raw: String = row.get(16)?;
+    let media_count_i64: i64 = row.get(17)?;
+    let eval_count_i64: i64 = row.get(18)?;
 
     let run_id = RunId::parse(&run_id_raw).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -1168,11 +1218,12 @@ fn parse_run_summary_row(row: &rusqlite::Row<'_>) -> Result<RunSummary, rusqlite
         tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
         state: RunState::from_str(&state_raw).unwrap_or(RunState::Running),
         host: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-        last_heartbeat_at: row.get(10)?,
-        last_step: row.get(11)?,
-        last_wall_s: row.get(12)?,
+        color: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        last_heartbeat_at: row.get(11)?,
+        last_step: row.get(12)?,
+        last_wall_s: row.get(13)?,
         last_env_steps: u64::try_from(env_steps_i64).unwrap_or(0),
         config: serde_json::from_str(&config_raw)
             .unwrap_or_else(|_| Value::Object(serde_json::Map::new())),

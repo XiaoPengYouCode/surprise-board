@@ -19,6 +19,8 @@ pub struct CreateRunRequest {
     pub config: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +47,8 @@ pub struct UpdateRunRequest {
     pub state: Option<RunState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -146,6 +150,8 @@ pub struct RunSummary {
     pub state: RunState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub last_heartbeat_at: i64,

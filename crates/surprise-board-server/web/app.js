@@ -15,19 +15,6 @@
     sync: "Refresh",
   };
 
-  function loadSavedColors() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem("sb_run_colors") || "{}");
-      return new Map(Object.entries(parsed));
-    } catch {
-      return new Map();
-    }
-  }
-
-  function saveColors(map) {
-    localStorage.setItem("sb_run_colors", JSON.stringify(Object.fromEntries(map)));
-  }
-
   const state = {
     token: localStorage.getItem("sb_token") || "",
     themePref: localStorage.getItem("sb_theme_pref") || "light",
@@ -35,8 +22,6 @@
     currentProject: "",
     runs: [],
     selectedRunIds: new Set(),
-    runColorMap: loadSavedColors(),
-    colorCursor: 0,
     xAxis: localStorage.getItem("sb_xaxis") || "step",
     cols: parseInt(localStorage.getItem("sb_cols") || "4", 10) || 4,
     refreshMs: (() => {
@@ -179,20 +164,49 @@
     $("settings-pane-title").textContent = PANE_TITLES[pane] || "Settings";
   }
 
-  function getRunColor(runId) {
-    if (!state.runColorMap.has(runId)) {
-      const color = PALETTE[state.colorCursor % PALETTE.length];
-      state.colorCursor += 1;
-      state.runColorMap.set(runId, color);
-    }
-    return state.runColorMap.get(runId);
+  function fallbackColor(runId) {
+    let h = 0;
+    for (let i = 0; i < runId.length; i++) h = (h * 31 + runId.charCodeAt(i)) >>> 0;
+    return PALETTE[h % PALETTE.length];
   }
 
-  function setRunColor(runId, color) {
-    state.runColorMap.set(runId, color);
-    saveColors(state.runColorMap);
+  function getRunColor(runId) {
+    const run = state.runs.find((r) => r.run_id === runId);
+    return (run && run.color) || fallbackColor(runId);
+  }
+
+  function applyLocalRunColor(runId, color) {
+    const run = state.runs.find((r) => r.run_id === runId);
+    if (run) run.color = color;
     renderRunsList();
     if (state.metricsData) syncAllCharts(false);
+    if (state.detailsRun && state.detailsRun.run_id === runId) {
+      $("details-dot").style.background = color;
+    }
+  }
+
+  async function persistRunColor(runId, color) {
+    const run = state.runs.find((r) => r.run_id === runId);
+    const prev = run ? run.color : null;
+    applyLocalRunColor(runId, color);
+    try {
+      const updated = await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ color }),
+      });
+      if (run && updated && updated.color) {
+        run.color = updated.color;
+        run.updated_at = updated.updated_at;
+      }
+      renderRunsList();
+      if (state.metricsData) syncAllCharts(false);
+    } catch (err) {
+      if (run) run.color = prev;
+      renderRunsList();
+      if (state.metricsData) syncAllCharts(false);
+      if (err.message !== "Unauthorized") alert(err.message);
+    }
   }
 
   function formatDuration(sec) {
@@ -452,8 +466,8 @@
       btn.style.background = c;
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        setRunColor(run.run_id, c);
         closeRunMenu();
+        persistRunColor(run.run_id, c);
       });
       cGrid.appendChild(btn);
     }
@@ -464,8 +478,11 @@
     const inp = document.createElement("input");
     inp.type = "color";
     inp.value = currentColor;
-    inp.addEventListener("input", (e) => setRunColor(run.run_id, e.target.value));
-    inp.addEventListener("change", closeRunMenu);
+    inp.addEventListener("input", (e) => applyLocalRunColor(run.run_id, e.target.value));
+    inp.addEventListener("change", (e) => {
+      closeRunMenu();
+      persistRunColor(run.run_id, e.target.value);
+    });
     wrap.appendChild(inp);
     cGrid.appendChild(wrap);
 
