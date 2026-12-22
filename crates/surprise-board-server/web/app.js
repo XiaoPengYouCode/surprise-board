@@ -13,7 +13,6 @@
     appearance: "Appearance",
     charts: "Charts",
     sync: "Refresh",
-    access: "Access",
   };
 
   function loadSavedColors() {
@@ -78,7 +77,12 @@
       headers: authHeaders(options.headers || {}),
     });
     if (res.status === 401) {
-      openSettings("access");
+      const entered = window.prompt("Enter SURPRISE_BOARD_TOKEN:");
+      if (entered && entered.trim()) {
+        state.token = entered.trim();
+        localStorage.setItem("sb_token", state.token);
+        return apiFetch(path, options);
+      }
       throw new Error("Unauthorized");
     }
     if (!res.ok) {
@@ -145,7 +149,6 @@
   }
 
   function openSettings(pane = "appearance") {
-    $("token-input").value = state.token;
     selectSettingsPane(pane);
     syncSettingsControls();
     $("settings-modal").classList.remove("hidden");
@@ -455,7 +458,7 @@
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
           ticks: { show: false },
-          font: "10.5px ui-monospace, Menlo, monospace",
+          font: '10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
           values: (_, ticks) => ticks.map(formatAxisX),
           size: 24,
         },
@@ -463,9 +466,9 @@
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
           ticks: { show: false },
-          font: "10.5px ui-monospace, Menlo, monospace",
+          font: '10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif',
           values: (_, ticks) => ticks.map(formatNum),
-          size: 50,
+          size: 48,
         },
       ],
       focus: { alpha: 0.16 },
@@ -639,6 +642,9 @@
       return a.localeCompare(b);
     });
 
+    const formatGroupTitle = (name) =>
+      name ? name.charAt(0).toUpperCase() + name.slice(1) : "Metrics";
+
     for (const grpName of sortedGroups) {
       const keys = groups.get(grpName);
       const sec = document.createElement("section");
@@ -646,7 +652,7 @@
 
       const head = document.createElement("div");
       head.className = "section-head";
-      head.innerHTML = `<span class="section-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span><h2 class="section-title">${escapeHtml(grpName)}</h2>`;
+      head.innerHTML = `<span class="section-chevron"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span><h2 class="section-title">${escapeHtml(formatGroupTitle(grpName))}</h2>`;
       head.addEventListener("click", () => {
         if (state.collapsedSections.has(grpName)) {
           state.collapsedSections.delete(grpName);
@@ -1134,17 +1140,6 @@
 
     document.querySelectorAll("#refresh-group .seg").forEach((btn) => {
       btn.addEventListener("click", () => applyRefreshMs(parseInt(btn.dataset.refresh, 10)));
-    });
-
-    $("btn-save-token").addEventListener("click", () => {
-      state.token = $("token-input").value.trim();
-      if (state.token) {
-        localStorage.setItem("sb_token", state.token);
-      } else {
-        localStorage.removeItem("sb_token");
-      }
-      closeSettings();
-      loadAll(true, true).catch(console.error);
     });
 
     $("project-select").addEventListener("change", (e) => {
