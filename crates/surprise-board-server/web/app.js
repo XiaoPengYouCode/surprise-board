@@ -54,7 +54,7 @@
     syncGroup: uPlot.sync("sb-sync"),
     modalChart: null,
     modalMetricKey: null,
-    drawerRunId: null,
+    detailsRun: null,
     menuRunId: null,
     hoveredRunId: null,
     pinnedRunId: null,
@@ -367,7 +367,7 @@
       state.runSyncState.delete(id);
       if (state.pinnedRunId === id) state.pinnedRunId = null;
       if (state.hoveredRunId === id) state.hoveredRunId = null;
-      if (state.drawerRunId === id) closeRunDrawer();
+      if (state.detailsRun && state.detailsRun.run_id === id) closeRunDetails();
       closeRunMenu();
       await loadAll(false, false);
     } catch (err) {
@@ -418,7 +418,7 @@
     detailsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       closeRunMenu();
-      openRunDrawer(run);
+      openRunDetails(run);
     });
     menu.appendChild(detailsBtn);
 
@@ -871,22 +871,82 @@
     }
   }
 
-  function openRunDrawer(run) {
-    state.drawerRunId = run.run_id;
-    $("drawer-title").textContent = run.name;
-    $("drawer-meta").innerHTML = `
-      <div class="meta-item"><span>Run ID</span><strong>${escapeHtml(run.run_id)}</strong></div>
-      <div class="meta-item"><span>State</span><strong>${escapeHtml(run.state)}</strong></div>
-      <div class="meta-item"><span>Step</span><strong>${run.last_step ?? 0}</strong></div>
-      <div class="meta-item"><span>Wall Time</span><strong>${formatDuration(run.last_wall_s)}</strong></div>
-    `;
-    $("drawer-config").textContent = JSON.stringify(run.config || {}, null, 2);
-    $("run-drawer").classList.remove("hidden");
+  function flattenConfig(obj, prefix = "", out = []) {
+    if (obj === null || obj === undefined) return out;
+    if (typeof obj !== "object" || Array.isArray(obj)) {
+      out.push([prefix || "value", formatConfigValue(obj)]);
+      return out;
+    }
+    const keys = Object.keys(obj).sort();
+    for (const k of keys) {
+      const next = prefix ? `${prefix}.${k}` : k;
+      const v = obj[k];
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        flattenConfig(v, next, out);
+      } else {
+        out.push([next, formatConfigValue(v)]);
+      }
+    }
+    return out;
   }
 
-  function closeRunDrawer() {
-    $("run-drawer").classList.add("hidden");
-    state.drawerRunId = null;
+  function formatConfigValue(v) {
+    if (v === null || v === undefined) return "—";
+    if (typeof v === "string") return v;
+    if (typeof v === "boolean" || typeof v === "number") return String(v);
+    if (Array.isArray(v)) {
+      if (v.length === 0) return "[]";
+      if (v.every((x) => typeof x !== "object" || x === null)) {
+        return v.join(", ");
+      }
+      return JSON.stringify(v);
+    }
+    return JSON.stringify(v);
+  }
+
+  function renderDetailsConfig(run, filterText = "") {
+    const list = $("details-config-list");
+    const entries = flattenConfig(run.config || {});
+    const q = filterText.trim().toLowerCase();
+    const visible = q
+      ? entries.filter(([k, v]) => k.toLowerCase().includes(q) || v.toLowerCase().includes(q))
+      : entries;
+
+    if (!visible.length) {
+      list.innerHTML = `<div class="kv-empty">${entries.length ? "No matching keys" : "No configuration recorded"}</div>`;
+      return;
+    }
+
+    list.innerHTML = visible
+      .map(([k, v]) => `<div class="kv-row"><span class="kv-key">${escapeHtml(k)}</span><span class="kv-val">${escapeHtml(v)}</span></div>`)
+      .join("");
+  }
+
+  function openRunDetails(run) {
+    state.detailsRun = run;
+    $("details-dot").style.background = getRunColor(run.run_id);
+    $("details-title").textContent = run.name;
+    const pill = $("details-state");
+    pill.className = `state-pill ${run.state}`;
+    pill.innerHTML = (run.state === "running" ? `<span class="live-dot"></span>` : "") + escapeHtml(run.state);
+
+    const envStr = run.last_env_steps ? formatNum(run.last_env_steps) : "0";
+    $("details-overview").innerHTML = `
+      <div class="overview-cell"><div class="overview-label">Step</div><div class="overview-value">${run.last_step ?? 0}</div></div>
+      <div class="overview-cell"><div class="overview-label">Wall Time</div><div class="overview-value">${formatDuration(run.last_wall_s)}</div></div>
+      <div class="overview-cell"><div class="overview-label">Env Steps</div><div class="overview-value">${envStr}</div></div>
+      <div class="overview-cell"><div class="overview-label">Run ID</div><div class="overview-value id-val" title="${escapeHtml(run.run_id)}">${escapeHtml(run.run_id)}</div></div>
+    `;
+
+    $("details-config-search").value = "";
+    $("btn-copy-config").textContent = "Copy JSON";
+    renderDetailsConfig(run, "");
+    $("run-modal").classList.remove("hidden");
+  }
+
+  function closeRunDetails() {
+    $("run-modal").classList.add("hidden");
+    state.detailsRun = null;
   }
 
   function renderRunsList() {
@@ -1231,13 +1291,29 @@
       if (e.target === $("chart-modal")) closeChartModal();
     });
 
-    $("btn-close-drawer").addEventListener("click", closeRunDrawer);
-    $("run-drawer").addEventListener("click", (e) => {
-      if (e.target === $("run-drawer")) closeRunDrawer();
+    $("btn-close-details").addEventListener("click", closeRunDetails);
+    $("btn-done-details").addEventListener("click", closeRunDetails);
+    $("run-modal").addEventListener("click", (e) => {
+      if (e.target === $("run-modal")) closeRunDetails();
+    });
+
+    $("details-config-search").addEventListener("input", (e) => {
+      if (state.detailsRun) renderDetailsConfig(state.detailsRun, e.target.value);
+    });
+
+    $("btn-copy-config").addEventListener("click", async () => {
+      if (!state.detailsRun) return;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(state.detailsRun.config || {}, null, 2));
+        $("btn-copy-config").textContent = "Copied";
+        setTimeout(() => {
+          if ($("btn-copy-config")) $("btn-copy-config").textContent = "Copy JSON";
+        }, 1400);
+      } catch {}
     });
 
     $("btn-delete-run").addEventListener("click", () => {
-      deleteRunById(state.drawerRunId);
+      if (state.detailsRun) deleteRunById(state.detailsRun.run_id);
     });
 
     window.addEventListener("resize", resizeAllCharts);
@@ -1253,7 +1329,7 @@
         closeRunMenu();
         closeSettings();
         closeChartModal();
-        closeRunDrawer();
+        closeRunDetails();
       }
     });
   }

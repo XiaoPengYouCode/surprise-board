@@ -145,19 +145,33 @@
     </div>
   </div>
 
-  <div id="run-drawer" class="drawer-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="drawer">
-      <div class="modal-head">
-        <span id="drawer-title" class="modal-title"></span>
-        <button id="btn-close-drawer" type="button" class="icon-btn" aria-label="Close">✕</button>
+  <div id="run-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="details-dialog">
+      <div class="details-head">
+        <div class="details-title-wrap">
+          <span id="details-dot" class="details-dot"></span>
+          <span id="details-title" class="details-title"></span>
+          <span id="details-state" class="state-pill"></span>
+        </div>
+        <button id="btn-close-details" type="button" class="icon-btn" aria-label="Close">✕</button>
       </div>
-      <div class="drawer-body">
-        <div id="drawer-meta" class="drawer-meta"></div>
-        <div class="drawer-section-label">Config</div>
-        <pre id="drawer-config" class="config-pre"></pre>
+
+      <div class="details-body">
+        <div id="details-overview" class="details-overview"></div>
+
+        <div class="details-sec-bar">
+          <span class="details-sec-title">Configuration</span>
+          <div class="details-sec-tools">
+            <input id="details-config-search" type="search" class="details-search" placeholder="Filter keys…" />
+            <button id="btn-copy-config" type="button" class="link-btn">Copy JSON</button>
+          </div>
+        </div>
+        <div id="details-config-list" class="details-kv-card"></div>
       </div>
-      <div class="drawer-foot">
+
+      <div class="details-foot">
         <button id="btn-delete-run" type="button" class="btn-danger-ghost">Delete run</button>
+        <button id="btn-done-details" type="button" class="btn-solid">Done</button>
       </div>
     </div>
   </div>
