@@ -29,6 +29,7 @@
       return raw === null ? 5000 : parseInt(raw, 10);
     })(),
     refreshTimer: null,
+    groupByStatus: localStorage.getItem("sb_group_status") !== "false",
     metricFilter: "",
     collapsedSections: new Set(),
     metricsData: null,
@@ -424,7 +425,31 @@
     syncChartsData(false).catch(console.error);
   }
 
+  function openRunsOptionsMenu(anchorEl) {
+    const menu = $("runs-options-menu");
+    if (!menu.classList.contains("hidden")) {
+      closeRunsOptionsMenu();
+      return;
+    }
+    closeRunMenu();
+    $("opt-group-status-check").classList.toggle("hidden", !state.groupByStatus);
+    menu.classList.remove("hidden");
+    $("btn-runs-options").classList.add("open");
+    const rect = anchorEl.getBoundingClientRect();
+    const mRect = menu.getBoundingClientRect();
+    const left = Math.min(rect.right - mRect.width, window.innerWidth - mRect.width - 12);
+    const top = Math.min(rect.bottom + 6, window.innerHeight - mRect.height - 12);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function closeRunsOptionsMenu() {
+    $("runs-options-menu").classList.add("hidden");
+    $("btn-runs-options").classList.remove("open");
+  }
+
   function openRunMenu(run, anchorEl) {
+    closeRunsOptionsMenu();
     const menu = $("run-menu");
     if (state.menuRunId === run.run_id && !menu.classList.contains("hidden")) {
       closeRunMenu();
@@ -988,6 +1013,57 @@
     state.detailsRun = null;
   }
 
+  function buildRunRow(run, activeId) {
+    const selected = state.selectedRunIds.has(run.run_id);
+    const color = getRunColor(run.run_id);
+    const isPinned = state.pinnedRunId === run.run_id && selected;
+    const isRunning = run.state === "running";
+    const row = document.createElement("div");
+    row.dataset.runId = run.run_id;
+    row.className = "run-row"
+      + (selected ? " selected" : "")
+      + (isRunning ? " running" : "")
+      + (isPinned ? " pinned" : "")
+      + (state.menuRunId === run.run_id ? " menu-open" : "")
+      + (activeId && selected && run.run_id !== activeId ? " dimmed" : "")
+      + (activeId && run.run_id === activeId ? " focused" : "");
+
+    const indicator = isRunning
+      ? `<svg class="run-ring" viewBox="0 0 12 12" style="color:${color}"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.22"/><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="18.5 8"/></svg>`
+      : `<span class="run-swatch" style="background:${color};color:${color}"></span>`;
+
+    row.innerHTML = `
+      <button type="button" class="run-swatch-btn" aria-label="Toggle visibility" title="${selected ? "Hide from charts" : "Show on charts"}">${indicator}</button>
+      <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>`;
+
+    row.addEventListener("mouseenter", () => {
+      if (!state.selectedRunIds.has(run.run_id)) return;
+      state.hoveredRunId = run.run_id;
+      applySpotlight();
+    });
+    row.addEventListener("mouseleave", () => {
+      if (state.hoveredRunId === run.run_id) {
+        state.hoveredRunId = null;
+        applySpotlight();
+      }
+    });
+
+    row.querySelector(".run-swatch-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeRunMenu();
+      closeRunsOptionsMenu();
+      toggleRunSelection(run.run_id);
+    });
+
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".run-swatch-btn")) return;
+      e.stopPropagation();
+      openRunMenu(run, row);
+    });
+
+    return row;
+  }
+
   function renderRunsList() {
     const list = $("runs-list");
     if (!state.runs.length) {
@@ -997,49 +1073,29 @@
 
     const activeId = activeSpotlightRunId();
     list.innerHTML = "";
+
+    const running = state.runs.filter((r) => r.state === "running");
+    const others = state.runs.filter((r) => r.state !== "running");
+
+    if (state.groupByStatus && running.length > 0) {
+      const grpRun = document.createElement("div");
+      grpRun.className = "runs-group";
+      grpRun.innerHTML = `<div class="runs-group-title">Running</div>`;
+      for (const run of running) grpRun.appendChild(buildRunRow(run, activeId));
+      list.appendChild(grpRun);
+
+      if (others.length > 0) {
+        const grpPrev = document.createElement("div");
+        grpPrev.className = "runs-group";
+        grpPrev.innerHTML = `<div class="runs-group-title">Previous</div>`;
+        for (const run of others) grpPrev.appendChild(buildRunRow(run, activeId));
+        list.appendChild(grpPrev);
+      }
+      return;
+    }
+
     for (const run of state.runs) {
-      const selected = state.selectedRunIds.has(run.run_id);
-      const color = getRunColor(run.run_id);
-      const isPinned = state.pinnedRunId === run.run_id && selected;
-      const row = document.createElement("div");
-      row.dataset.runId = run.run_id;
-      row.className = "run-row"
-        + (selected ? " selected" : "")
-        + (run.state === "running" ? " running" : "")
-        + (isPinned ? " pinned" : "")
-        + (state.menuRunId === run.run_id ? " menu-open" : "")
-        + (activeId && selected && run.run_id !== activeId ? " dimmed" : "")
-        + (activeId && run.run_id === activeId ? " focused" : "");
-
-      row.innerHTML = `
-        <button type="button" class="run-swatch-btn" aria-label="Toggle visibility" title="${selected ? "Hide from charts" : "Show on charts"}"><span class="run-swatch" style="background:${color};color:${color}"></span></button>
-        <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>`;
-
-      row.addEventListener("mouseenter", () => {
-        if (!state.selectedRunIds.has(run.run_id)) return;
-        state.hoveredRunId = run.run_id;
-        applySpotlight();
-      });
-      row.addEventListener("mouseleave", () => {
-        if (state.hoveredRunId === run.run_id) {
-          state.hoveredRunId = null;
-          applySpotlight();
-        }
-      });
-
-      row.querySelector(".run-swatch-btn").addEventListener("click", (e) => {
-        e.stopPropagation();
-        closeRunMenu();
-        toggleRunSelection(run.run_id);
-      });
-
-      row.addEventListener("click", (e) => {
-        if (e.target.closest(".run-swatch-btn")) return;
-        e.stopPropagation();
-        openRunMenu(run, row);
-      });
-
-      list.appendChild(row);
+      list.appendChild(buildRunRow(run, activeId));
     }
   }
 
@@ -1261,6 +1317,21 @@
       if (!e.target.closest("#run-menu") && !e.target.closest(".run-row")) {
         closeRunMenu();
       }
+      if (!e.target.closest("#runs-options-menu") && !e.target.closest("#btn-runs-options")) {
+        closeRunsOptionsMenu();
+      }
+    });
+
+    $("btn-runs-options").addEventListener("click", (e) => {
+      e.stopPropagation();
+      openRunsOptionsMenu(e.currentTarget);
+    });
+    $("btn-opt-group-status").addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.groupByStatus = !state.groupByStatus;
+      localStorage.setItem("sb_group_status", String(state.groupByStatus));
+      closeRunsOptionsMenu();
+      renderRunsList();
     });
 
     $("btn-mobile-sidebar").addEventListener("click", () => {
@@ -1355,6 +1426,7 @@
           applySpotlight();
         }
         closeRunMenu();
+        closeRunsOptionsMenu();
         closeMobileSidebar();
         closeSettings();
         closeChartModal();
