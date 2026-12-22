@@ -2,43 +2,35 @@
   "use strict";
 
   const PALETTE = [
-    "#4f8cff", "#2dd4bf", "#f59e0b", "#f472b6", "#a78bfa",
-    "#34d399", "#fb7185", "#38bdf8", "#facc15", "#c084fc",
-    "#fb923c", "#60a5fa",
+    "#2563eb", "#0d9488", "#d97706", "#e11d48", "#7c3aed",
+    "#059669", "#ea580c", "#0284c7", "#db2777", "#4f46e5",
   ];
   const MAX_POINTS = 1000;
   const DELTA_CAP = 1200;
+  const REFRESH_MS = 5000;
+  const CHART_H = 230;
 
   const state = {
     token: localStorage.getItem("sb_token") || "",
-    theme: localStorage.getItem("sb_theme") || "dark",
-    projects: [],
+    theme: localStorage.getItem("sb_theme") || "light",
     currentProject: "",
     runs: [],
     selectedRunIds: new Set(),
     runColorMap: new Map(),
     xAxis: "step",
-    ema: 0.6,
-    showRawShadow: true,
-    cols: 3,
-    activeTab: "charts",
     metricFilter: "",
-    runFilter: "",
-    configFilter: "",
-    diffOnly: true,
     collapsedSections: new Set(),
     metricsData: null,
     runSyncState: new Map(),
-    runDetails: new Map(),
-    refreshMs: 5000,
-    refreshTimer: null,
     chartSlots: new Map(),
     layoutSig: "",
     observer: null,
     syncGroup: uPlot.sync("sb-sync"),
     modalChart: null,
     modalMetricKey: null,
+    drawerRunId: null,
     zoomRange: null,
+    pointer: { x: 0, y: 0 },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -56,11 +48,10 @@
     });
     if (res.status === 401) {
       openTokenModal();
-      throw new Error("Unauthorized — bearer token required");
+      throw new Error("Unauthorized");
     }
     if (!res.ok) {
-      const txt = await res.text();
-      throw new Error(`HTTP ${res.status}: ${txt}`);
+      throw new Error(`HTTP ${res.status}`);
     }
     if (res.status === 204) return null;
     return res.json();
@@ -75,21 +66,19 @@
 
   function getRunColor(runId) {
     if (!state.runColorMap.has(runId)) {
-      const idx = state.runColorMap.size % PALETTE.length;
-      state.runColorMap.set(runId, PALETTE[idx]);
+      state.runColorMap.set(runId, PALETTE[state.runColorMap.size % PALETTE.length]);
     }
     return state.runColorMap.get(runId);
   }
 
   function formatDuration(sec) {
     if (!Number.isFinite(sec) || sec <= 0) return "0s";
-    if (sec < 60) return `${sec.toFixed(0)}s`;
+    if (sec < 60) return `${Math.round(sec)}s`;
     const m = Math.floor(sec / 60);
     const s = Math.floor(sec % 60);
-    if (m < 60) return `${m}m${s.toString().padStart(2, "0")}s`;
+    if (m < 60) return `${m}m ${s.toString().padStart(2, "0")}s`;
     const h = Math.floor(m / 60);
-    const rm = m % 60;
-    return `${h}h${rm.toString().padStart(2, "0")}m`;
+    return `${h}h ${(m % 60).toString().padStart(2, "0")}m`;
   }
 
   function formatNum(v) {
@@ -112,30 +101,6 @@
       if (Math.abs(val) >= 1e3) return `${(val / 1e3).toFixed(0)}k`;
     }
     return String(Math.round(val));
-  }
-
-  function applyEma(values, alpha) {
-    if (alpha <= 0) return values.slice();
-    const out = new Array(values.length);
-    let last = null;
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      if (v === null || v === undefined || !Number.isFinite(v)) {
-        out[i] = null;
-        continue;
-      }
-      last = last === null ? v : alpha * last + (1 - alpha) * v;
-      out[i] = last;
-    }
-    return out;
-  }
-
-  function hexToRgba(hex, alpha) {
-    const clean = hex.replace("#", "");
-    const r = parseInt(clean.slice(0, 2), 16);
-    const g = parseInt(clean.slice(2, 4), 16);
-    const b = parseInt(clean.slice(4, 6), 16);
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
   function escapeHtml(s) {
@@ -162,44 +127,26 @@
     const xs = Array.from(xSet).sort((a, b) => a - b);
     const aligned = maps.map(({ runId, map }) => ({
       runId,
-      raw: xs.map((x) => (map.has(x) ? map.get(x) : null)),
+      values: xs.map((x) => (map.has(x) ? map.get(x) : null)),
     }));
     return { xs, aligned };
   }
 
   function buildUPlotData(xs, aligned) {
     const data = [xs];
-    const seriesCfg = [
-      {
-        label: state.xAxis,
-        value: (_, v) => (v == null ? "—" : formatAxisX(v)),
-      },
-    ];
+    const seriesCfg = [{ label: state.xAxis }];
     const meta = [];
 
     for (const item of aligned) {
       const color = getRunColor(item.runId);
       const run = state.runs.find((r) => r.run_id === item.runId);
       const label = run ? run.name : item.runId;
-
-      if (state.ema > 0 && state.showRawShadow) {
-        data.push(item.raw);
-        seriesCfg.push({
-          label: `${label} (raw)`,
-          stroke: hexToRgba(color, 0.24),
-          width: 1,
-          spanGaps: true,
-          points: { show: false },
-        });
-      }
-
-      const smoothed = state.ema > 0 ? applyEma(item.raw, state.ema) : item.raw;
       const seriesIdx = data.length;
-      data.push(smoothed);
+      data.push(item.values);
       seriesCfg.push({
         label,
         stroke: color,
-        width: 1.85,
+        width: 1.75,
         spanGaps: true,
         points: { show: xs.length <= 2, size: 5 },
       });
@@ -217,24 +164,55 @@
     return null;
   }
 
-  function updateLegend(legendEl, meta, data, idx) {
-    legendEl.innerHTML = "";
-    for (const m of meta) {
-      const arr = data[m.seriesIdx] || [];
-      const val = idx != null && arr[idx] != null ? arr[idx] : lastValid(arr);
-      const span = document.createElement("span");
-      span.className = "legend-item";
-      span.innerHTML = `<span class="legend-swatch" style="background:${m.color}"></span>`
-        + `<span class="legend-name" title="${escapeHtml(m.label)}">${escapeHtml(m.label)}</span>`
-        + `<span class="legend-val">${formatNum(val)}</span>`;
-      legendEl.appendChild(span);
+  function showTooltip(slotRef, idx) {
+    const tip = $("tooltip");
+    if (idx == null || !slotRef.data[0] || idx >= slotRef.data[0].length) {
+      tip.classList.add("hidden");
+      return;
+    }
+    const xVal = slotRef.data[0][idx];
+    const axisLabel =
+      state.xAxis === "wall_clock" ? "Time" : state.xAxis === "env_steps" ? "Env" : "Step";
+    const rows = slotRef.meta
+      .map((m) => {
+        const v = slotRef.data[m.seriesIdx][idx];
+        return `<div class="tt-row">
+          <span class="tt-left"><span class="tt-dot" style="background:${m.color}"></span><span class="tt-name">${escapeHtml(m.label)}</span></span>
+          <span class="tt-val">${formatNum(v)}</span>
+        </div>`;
+      })
+      .join("");
+    tip.innerHTML = `<div class="tt-x">${axisLabel} ${escapeHtml(formatAxisX(xVal))}</div>${rows}`;
+    tip.classList.remove("hidden");
+
+    const pad = 16;
+    const rect = tip.getBoundingClientRect();
+    let left = state.pointer.x + pad;
+    let top = state.pointer.y + pad;
+    if (left + rect.width > window.innerWidth - 12) left = state.pointer.x - rect.width - pad;
+    if (top + rect.height > window.innerHeight - 12) top = state.pointer.y - rect.height - pad;
+    tip.style.left = `${Math.max(8, left)}px`;
+    tip.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function hideTooltip() {
+    $("tooltip").classList.add("hidden");
+  }
+
+  function updateCardLatest(slot) {
+    if (!slot.valEl) return;
+    if (slot.meta.length === 1) {
+      const latest = lastValid(slot.data[slot.meta[0].seriesIdx] || []);
+      slot.valEl.textContent = formatNum(latest);
+    } else {
+      slot.valEl.textContent = "";
     }
   }
 
   function makeChartOptions(width, height, seriesCfg, slotRef, isModal = false) {
     const cs = getComputedStyle(document.documentElement);
-    const gridColor = cs.getPropertyValue("--chart-grid").trim() || "rgba(148,163,184,0.12)";
-    const axisColor = cs.getPropertyValue("--chart-axis").trim() || "#7b8ca6";
+    const gridColor = cs.getPropertyValue("--grid").trim();
+    const axisColor = cs.getPropertyValue("--axis").trim();
 
     return {
       width: Math.max(200, Math.floor(width)),
@@ -257,7 +235,7 @@
               const pad = Math.abs(min) * 0.1 || 1;
               return [min - pad, max + pad];
             }
-            const pad = (max - min) * 0.06;
+            const pad = (max - min) * 0.08;
             return [min - pad, max + pad];
           },
         },
@@ -266,16 +244,16 @@
         {
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
-          ticks: { stroke: gridColor, size: 4 },
-          font: "10.5px ui-monospace, Menlo, monospace",
+          ticks: { show: false },
+          font: "11px ui-monospace, Menlo, monospace",
           values: (_, ticks) => ticks.map(formatAxisX),
-          size: 26,
+          size: 28,
         },
         {
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
-          ticks: { stroke: gridColor, size: 4 },
-          font: "10.5px ui-monospace, Menlo, monospace",
+          ticks: { show: false },
+          font: "11px ui-monospace, Menlo, monospace",
           values: (_, ticks) => ticks.map(formatNum),
           size: 56,
         },
@@ -283,11 +261,14 @@
       cursor: {
         sync: isModal ? undefined : { key: state.syncGroup.key },
         drag: { x: true, y: false },
+        points: { size: 6, width: 1.5 },
       },
       hooks: {
         setCursor: [
           (u) => {
-            updateLegend(slotRef.legendEl, slotRef.meta, slotRef.data, u.cursor.idx);
+            if (slotRef.hovered) {
+              showTooltip(slotRef, u.cursor.idx);
+            }
           },
         ],
         setSelect: [
@@ -297,6 +278,7 @@
               const minX = u.posToVal(u.select.left, "x");
               const maxX = u.posToVal(u.select.left + u.select.width, "x");
               state.zoomRange = [minX, maxX];
+              $("btn-reset-zoom").classList.remove("hidden");
               u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
               for (const entry of state.chartSlots.values()) {
                 if (entry.plot) entry.plot.setScale("x", { min: minX, max: maxX });
@@ -318,6 +300,7 @@
     }
     state.chartSlots.clear();
     state.layoutSig = "";
+    hideTooltip();
   }
 
   function ensureObserver() {
@@ -326,13 +309,10 @@
     state.observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const key = entry.target.dataset.metricKey;
-          const slot = state.chartSlots.get(key);
+          const slot = state.chartSlots.get(entry.target.dataset.metricKey);
           if (!slot) continue;
           slot.visible = entry.isIntersecting;
-          if (slot.visible && slot.dirty) {
-            mountOrUpdateSlot(slot, false);
-          }
+          if (slot.visible && slot.dirty) mountOrUpdateSlot(slot, false);
         }
       },
       { root, rootMargin: "320px 0px" }
@@ -358,20 +338,19 @@
     const sig = [
       aligned.map((a) => `${a.runId}:${getRunColor(a.runId)}`).join(","),
       state.xAxis,
-      state.ema > 0 && state.showRawShadow ? "1" : "0",
       xs.length <= 2 ? "p" : "l",
       state.theme,
     ].join("|");
 
     slot.data = data;
     slot.meta = meta;
+    updateCardLatest(slot);
 
     if (slot.plot && !forceRecreate && slot.seriesSig === sig) {
       slot.plot.setData(data, !state.zoomRange);
       if (state.zoomRange) {
         slot.plot.setScale("x", { min: state.zoomRange[0], max: state.zoomRange[1] });
       }
-      updateLegend(slot.legendEl, slot.meta, slot.data, slot.plot.cursor.idx);
       slot.dirty = false;
       return;
     }
@@ -380,11 +359,10 @@
       slot.plot.destroy();
       slot.plot = null;
     }
-    const width = slot.host.clientWidth || 340;
-    const opts = makeChartOptions(width, 205, seriesCfg, slot, false);
+    const width = slot.host.clientWidth || 420;
+    const opts = makeChartOptions(width, CHART_H, seriesCfg, slot, false);
     slot.plot = new uPlot(opts, data, slot.host);
     slot.seriesSig = sig;
-    updateLegend(slot.legendEl, slot.meta, slot.data, null);
     slot.dirty = false;
   }
 
@@ -394,12 +372,12 @@
 
     if (!selected.length) {
       teardownAllCharts();
-      container.innerHTML = `<div class="empty-state"><h3>No runs selected</h3><p>Select one or more runs in the left sidebar to inspect training curves.</p></div>`;
+      container.innerHTML = `<div class="empty"><strong>No runs selected</strong><p>Choose a run on the left to view metrics.</p></div>`;
       return;
     }
     if (!state.metricsData || !state.metricsData.keys.length) {
       teardownAllCharts();
-      container.innerHTML = `<div class="empty-state"><h3>No metrics logged yet</h3><p>Metrics will appear here automatically as soon as training logs its first update.</p></div>`;
+      container.innerHTML = `<div class="empty"><strong>Waiting for metrics</strong><p>Curves appear automatically once the first step is logged.</p></div>`;
       return;
     }
 
@@ -409,7 +387,7 @@
     );
     if (!filteredKeys.length) {
       teardownAllCharts();
-      container.innerHTML = `<div class="empty-state"><h3>No metrics match "${escapeHtml(state.metricFilter)}"</h3></div>`;
+      container.innerHTML = `<div class="empty"><strong>No matching metrics</strong></div>`;
       return;
     }
 
@@ -420,14 +398,10 @@
 
     for (const slot of state.chartSlots.values()) {
       slot.dirty = true;
-      if (slot.visible) {
-        mountOrUpdateSlot(slot, forceRecreate);
-      }
+      if (slot.visible) mountOrUpdateSlot(slot, forceRecreate);
     }
 
-    if (state.modalChart && state.modalMetricKey) {
-      updateModalChart();
-    }
+    if (state.modalChart && state.modalMetricKey) updateModalChart();
   }
 
   function rebuildChartLayout(filteredKeys) {
@@ -436,7 +410,7 @@
     container.innerHTML = "";
     const obs = ensureObserver();
 
-    const priorityOrder = ["train", "eval", "tracking", "reward", "energy", "perf", "curriculum"];
+    const priority = ["train", "eval", "tracking", "reward", "energy", "perf", "curriculum"];
     const groups = new Map();
     for (const key of filteredKeys) {
       const idx = key.indexOf("/");
@@ -444,23 +418,23 @@
       if (!groups.has(grp)) groups.set(grp, []);
       groups.get(grp).push(key);
     }
-    const sortedGroupNames = Array.from(groups.keys()).sort((a, b) => {
-      const ia = priorityOrder.indexOf(a);
-      const ib = priorityOrder.indexOf(b);
+    const sortedGroups = Array.from(groups.keys()).sort((a, b) => {
+      const ia = priority.indexOf(a);
+      const ib = priority.indexOf(b);
       if (ia !== -1 && ib !== -1) return ia - ib;
       if (ia !== -1) return -1;
       if (ib !== -1) return 1;
       return a.localeCompare(b);
     });
 
-    for (const grpName of sortedGroupNames) {
+    for (const grpName of sortedGroups) {
       const keys = groups.get(grpName);
-      const sec = document.createElement("div");
-      sec.className = "section-block" + (state.collapsedSections.has(grpName) ? " collapsed" : "");
+      const sec = document.createElement("section");
+      sec.className = "section" + (state.collapsedSections.has(grpName) ? " collapsed" : "");
 
       const head = document.createElement("div");
-      head.className = "section-header";
-      head.innerHTML = `<span class="section-chevron">▼</span><h3>${escapeHtml(grpName)}</h3><span class="muted-xs">(${keys.length})</span>`;
+      head.className = "section-head";
+      head.innerHTML = `<span class="section-chevron">▼</span><h2 class="section-title">${escapeHtml(grpName)}</h2>`;
       head.addEventListener("click", () => {
         if (state.collapsedSections.has(grpName)) {
           state.collapsedSections.delete(grpName);
@@ -479,48 +453,54 @@
       });
 
       const grid = document.createElement("div");
-      grid.className = `charts-grid cols-${state.cols}`;
+      grid.className = "grid";
 
       sec.appendChild(head);
       sec.appendChild(grid);
       container.appendChild(sec);
 
       for (const metricKey of keys) {
-        const card = document.createElement("div");
-        card.className = "chart-card";
+        const card = document.createElement("article");
+        card.className = "card";
         card.dataset.metricKey = metricKey;
 
         const shortTitle = metricKey.includes("/") ? metricKey.slice(metricKey.indexOf("/") + 1) : metricKey;
         const chead = document.createElement("div");
-        chead.className = "chart-head";
-        chead.innerHTML = `<span class="chart-title" title="${escapeHtml(metricKey)}">${escapeHtml(shortTitle)}</span>`
-          + `<div class="chart-actions"><button class="chart-btn" title="Expand chart">⤢</button></div>`;
-        chead.querySelector(".chart-btn").addEventListener("click", () => openChartModal(metricKey));
+        chead.className = "card-head";
+        chead.innerHTML = `<span class="card-title" title="${escapeHtml(metricKey)}">${escapeHtml(shortTitle)}</span>`
+          + `<div class="card-right"><span class="card-val"></span><button class="card-expand" title="Expand">⤢</button></div>`;
+        chead.querySelector(".card-expand").addEventListener("click", () => openChartModal(metricKey));
 
+        const valEl = chead.querySelector(".card-val");
         const host = document.createElement("div");
         host.className = "chart-host";
         host.addEventListener("dblclick", resetZoom);
 
-        const legendEl = document.createElement("div");
-        legendEl.className = "chart-legend";
-
         card.appendChild(chead);
         card.appendChild(host);
-        card.appendChild(legendEl);
         grid.appendChild(card);
 
         const slot = {
           metricKey,
           card,
           host,
-          legendEl,
+          valEl,
           plot: null,
           visible: false,
           dirty: true,
+          hovered: false,
           seriesSig: "",
           meta: [],
           data: [[]],
         };
+        host.addEventListener("mouseenter", () => {
+          slot.hovered = true;
+        });
+        host.addEventListener("mouseleave", () => {
+          slot.hovered = false;
+          hideTooltip();
+        });
+
         state.chartSlots.set(metricKey, slot);
         obs.observe(card);
       }
@@ -533,12 +513,13 @@
     for (const slot of state.chartSlots.values()) {
       if (!slot.plot) continue;
       const w = slot.host.clientWidth;
-      if (w > 40) slot.plot.setSize({ width: w, height: 205 });
+      if (w > 40) slot.plot.setSize({ width: w, height: CHART_H });
     }
   }
 
   function resetZoom() {
     state.zoomRange = null;
+    $("btn-reset-zoom").classList.add("hidden");
     for (const slot of state.chartSlots.values()) {
       if (slot.plot) slot.plot.setData(slot.data, true);
     }
@@ -547,25 +528,24 @@
   function openChartModal(metricKey) {
     const modal = $("chart-modal");
     const body = $("modal-chart-body");
-    $("modal-chart-title").textContent = `${metricKey}  (${state.xAxis})`;
+    $("modal-chart-title").textContent = metricKey;
     body.innerHTML = "";
     modal.classList.remove("hidden");
     state.modalMetricKey = metricKey;
 
     const host = document.createElement("div");
-    const legendEl = document.createElement("div");
-    legendEl.className = "chart-legend";
     body.appendChild(host);
-    body.appendChild(legendEl);
 
     const selected = Array.from(state.selectedRunIds);
     const seriesByRun = (state.metricsData && state.metricsData.series[metricKey]) || {};
     const { xs, aligned } = alignSeries(selected, seriesByRun);
     const { data, seriesCfg, meta } = buildUPlotData(xs, aligned);
-    const ref = { legendEl, meta, data };
-    const opts = makeChartOptions(body.clientWidth - 28 || 960, 480, seriesCfg, ref, true);
+    const ref = { meta, data, hovered: false };
+    host.addEventListener("mouseenter", () => { ref.hovered = true; });
+    host.addEventListener("mouseleave", () => { ref.hovered = false; hideTooltip(); });
+
+    const opts = makeChartOptions(body.clientWidth - 40 || 940, 460, seriesCfg, ref, true);
     state.modalChart = { plot: new uPlot(opts, data, host), ref };
-    updateLegend(legendEl, meta, data, null);
   }
 
   function updateModalChart() {
@@ -578,12 +558,12 @@
     state.modalChart.ref.meta = meta;
     if (data.length === state.modalChart.plot.series.length) {
       state.modalChart.plot.setData(data, true);
-      updateLegend(state.modalChart.ref.legendEl, meta, data, state.modalChart.plot.cursor.idx);
     }
   }
 
   function closeChartModal() {
     $("chart-modal").classList.add("hidden");
+    hideTooltip();
     if (state.modalChart) {
       state.modalChart.plot.destroy();
       state.modalChart = null;
@@ -591,237 +571,76 @@
     }
   }
 
-  function flattenObject(obj, prefix = "", out = {}) {
-    if (obj === null || obj === undefined) return out;
-    if (typeof obj !== "object" || Array.isArray(obj)) {
-      out[prefix || "value"] = JSON.stringify(obj);
-      return out;
-    }
-    const keys = Object.keys(obj).sort();
-    for (const k of keys) {
-      const next = prefix ? `${prefix}.${k}` : k;
-      const v = obj[k];
-      if (v && typeof v === "object" && !Array.isArray(v)) {
-        flattenObject(v, next, out);
-      } else {
-        out[next] = typeof v === "string" ? v : JSON.stringify(v);
-      }
-    }
-    return out;
+  function openRunDrawer(run) {
+    state.drawerRunId = run.run_id;
+    $("drawer-title").textContent = run.name;
+    $("drawer-meta").innerHTML = `
+      <div class="meta-item"><span>Run ID</span><strong>${escapeHtml(run.run_id)}</strong></div>
+      <div class="meta-item"><span>State</span><strong>${escapeHtml(run.state)}</strong></div>
+      <div class="meta-item"><span>Step</span><strong>${run.last_step ?? 0}</strong></div>
+      <div class="meta-item"><span>Wall Time</span><strong>${formatDuration(run.last_wall_s)}</strong></div>
+    `;
+    $("drawer-config").textContent = JSON.stringify(run.config || {}, null, 2);
+    $("run-drawer").classList.remove("hidden");
   }
 
-  function renderConfigDiff() {
-    const wrap = $("config-container");
-    const selectedRuns = state.runs.filter((r) => state.selectedRunIds.has(r.run_id));
-    if (!selectedRuns.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>Select runs to compare configs</h3></div>`;
-      return;
-    }
-
-    const flattened = selectedRuns.map((r) => flattenObject(r.config || {}));
-    const keySet = new Set();
-    for (const f of flattened) Object.keys(f).forEach((k) => keySet.add(k));
-    const filter = state.configFilter.trim().toLowerCase();
-
-    const rows = [];
-    for (const key of Array.from(keySet).sort()) {
-      if (filter && !key.toLowerCase().includes(filter)) continue;
-      const vals = flattened.map((f) => (key in f ? f[key] : "—"));
-      const unique = new Set(vals);
-      const isDiff = unique.size > 1;
-      if (state.diffOnly && selectedRuns.length > 1 && !isDiff) continue;
-      rows.push({ key, vals, isDiff });
-    }
-
-    if (!rows.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>No config differences found</h3><p>Uncheck "Only show differing keys" to view all parameters.</p></div>`;
-      return;
-    }
-
-    const headCells = selectedRuns
-      .map((r) => `<th><span style="color:${getRunColor(r.run_id)}">●</span> ${escapeHtml(r.name)}</th>`)
-      .join("");
-    const bodyRows = rows
-      .map((row) => {
-        const cls = row.isDiff ? ' class="diff-row"' : "";
-        const cells = row.vals.map((v) => `<td class="mono-cell">${escapeHtml(v)}</td>`).join("");
-        return `<tr${cls}><td class="mono-cell">${escapeHtml(row.key)}</td>${cells}</tr>`;
-      })
-      .join("");
-
-    wrap.innerHTML = `<table class="data-table"><thead><tr><th>Config Key</th>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+  function closeRunDrawer() {
+    $("run-drawer").classList.add("hidden");
+    state.drawerRunId = null;
   }
 
-  async function ensureRunDetails(runIds) {
-    const tasks = runIds.map(async (id) => {
-      const detail = await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`);
-      state.runDetails.set(id, detail);
-    });
-    await Promise.all(tasks);
-  }
-
-  async function renderEvals() {
-    const wrap = $("evals-container");
-    const selected = state.runs.filter((r) => state.selectedRunIds.has(r.run_id));
-    if (!selected.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>Select runs to inspect evaluations</h3></div>`;
-      return;
-    }
-    await ensureRunDetails(selected.map((r) => r.run_id));
-
-    const rows = [];
-    const metricCols = new Set();
-    for (const run of selected) {
-      const detail = state.runDetails.get(run.run_id);
-      if (!detail || !detail.evals.length) continue;
-      for (const ev of detail.evals) {
-        Object.keys(ev.metrics || {}).forEach((k) => metricCols.add(k));
-        rows.push({ run, ev });
-      }
-    }
-
-    if (!rows.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>No evaluation snapshots recorded yet</h3><p>Use <code>run.log_eval(step, metrics)</code> from the SDK to populate this table.</p></div>`;
-      return;
-    }
-
-    const cols = Array.from(metricCols).sort();
-    const maxByCol = {};
-    for (const c of cols) {
-      let best = -Infinity;
-      for (const r of rows) {
-        const v = r.ev.metrics[c];
-        if (Number.isFinite(v) && v > best) best = v;
-      }
-      maxByCol[c] = best;
-    }
-
-    const headers = cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("");
-    const body = rows
-      .map(({ run, ev }) => {
-        const mCells = cols
-          .map((c) => {
-            const v = ev.metrics[c];
-            const isBest = Number.isFinite(v) && v === maxByCol[c] && rows.length > 1;
-            return `<td class="mono-cell ${isBest ? "best-val" : ""}">${formatNum(v)}</td>`;
-          })
-          .join("");
-        return `<tr>
-          <td><span style="color:${getRunColor(run.run_id)}">●</span> ${escapeHtml(run.name)}</td>
-          <td class="mono-cell">${ev.step}</td>
-          <td class="mono-cell">${formatDuration(ev.wall_s)}</td>
-          ${mCells}
-        </tr>`;
-      })
-      .join("");
-
-    wrap.innerHTML = `<table class="data-table"><thead><tr><th>Run</th><th>Step</th><th>Wall</th>${headers}</tr></thead><tbody>${body}</tbody></table>`;
-  }
-
-  async function renderMedia() {
-    const wrap = $("media-container");
-    const selected = state.runs.filter((r) => state.selectedRunIds.has(r.run_id));
-    if (!selected.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>Select runs to inspect media</h3></div>`;
-      return;
-    }
-    await ensureRunDetails(selected.map((r) => r.run_id));
-
-    const items = [];
-    for (const run of selected) {
-      const detail = state.runDetails.get(run.run_id);
-      if (!detail || !detail.media.length) continue;
-      for (const m of detail.media) items.push({ run, m });
-    }
-
-    if (!items.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>No videos or images uploaded yet</h3><p>Upload rollout <code>.mp4</code> videos via <code>run.upload_media(...)</code>.</p></div>`;
-      return;
-    }
-
-    const tokenParam = state.token ? `?token=${encodeURIComponent(state.token)}` : "";
-    wrap.innerHTML = items
-      .map(({ run, m }) => {
-        const src = `${m.url}${tokenParam}`;
-        const el = m.kind === "image"
-          ? `<img src="${src}" alt="${escapeHtml(m.name)}" loading="lazy" />`
-          : `<video src="${src}" controls loop playsinline preload="metadata"></video>`;
-        return `<div class="media-card">
-          <div class="media-card-head">
-            <span><span style="color:${getRunColor(run.run_id)}">●</span> <strong>${escapeHtml(run.name)}</strong> · ${escapeHtml(m.name)}</span>
-            <span class="mono muted-xs">step ${m.step}</span>
-          </div>
-          ${el}
-        </div>`;
-      })
-      .join("");
+  function openTokenModal() {
+    $("token-input").value = state.token;
+    $("token-modal").classList.remove("hidden");
+    $("token-input").focus();
   }
 
   function renderRunsList() {
     const list = $("runs-list");
-    const filter = state.runFilter.trim().toLowerCase();
-    const visible = state.runs.filter((r) => {
-      if (!filter) return true;
-      const hay = [r.name, r.run_id, r.group || "", ...(r.tags || [])].join(" ").toLowerCase();
-      return hay.includes(filter);
-    });
-    $("run-count-label").textContent = `${visible.length} run${visible.length === 1 ? "" : "s"}`;
-
-    if (!visible.length) {
-      list.innerHTML = `<div class="empty-state"><p>No matching runs</p></div>`;
+    if (!state.runs.length) {
+      list.innerHTML = `<div class="empty"><p>No runs yet</p></div>`;
       return;
     }
 
     list.innerHTML = "";
-    for (const run of visible) {
+    for (const run of state.runs) {
       const selected = state.selectedRunIds.has(run.run_id);
       const color = getRunColor(run.run_id);
-      const item = document.createElement("div");
-      item.className = "run-item" + (selected ? " selected" : "");
+      const row = document.createElement("div");
+      row.className = "run-row" + (selected ? " selected" : "");
 
-      const rew = run.summary["train/reward"];
-      const stepStr = run.last_step != null ? `u=${run.last_step}` : "init";
+      const live = run.state === "running" ? `<span class="live-dot" title="Running"></span>` : "";
+      const stepStr = run.last_step != null ? `step ${run.last_step}` : "starting";
       const wallStr = formatDuration(run.last_wall_s);
-      const rewStr = rew !== undefined ? `rew=${formatNum(rew)}` : "";
 
-      const tagsHtml = (run.tags || [])
-        .slice(0, 4)
-        .map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`)
-        .join("");
-
-      item.innerHTML = `
-        <div class="run-color-bar" style="background:${color}"></div>
-        <div class="run-meta">
-          <div class="run-title-row">
-            <span class="status-dot status-${run.state}" title="${run.state}"></span>
-            <span class="run-name" title="${escapeHtml(run.name)} (${escapeHtml(run.run_id)})">${escapeHtml(run.name)}</span>
-            <button class="run-edit-btn" title="Edit or delete run">✎</button>
+      row.innerHTML = `
+        <span class="run-swatch" style="background:${color}"></span>
+        <div class="run-info">
+          <div class="run-name-line">
+            <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>
+            ${live}
           </div>
-          <div class="run-sub">
-            <span>${stepStr}</span>
-            <span>${wallStr}</span>
-            ${rewStr ? `<span>${rewStr}</span>` : ""}
-          </div>
-          ${tagsHtml ? `<div class="run-tags">${tagsHtml}</div>` : ""}
-        </div>`;
+          <div class="run-sub">${stepStr} · ${wallStr}</div>
+        </div>
+        <button class="run-more" title="Details">⋯</button>`;
 
-      item.addEventListener("click", (e) => {
-        if (e.target.closest(".run-edit-btn")) return;
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".run-more")) return;
         if (state.selectedRunIds.has(run.run_id)) {
           state.selectedRunIds.delete(run.run_id);
         } else {
           state.selectedRunIds.add(run.run_id);
         }
         renderRunsList();
-        refreshActiveView(false).catch(console.error);
+        syncChartsData(false).catch(console.error);
       });
 
-      item.querySelector(".run-edit-btn").addEventListener("click", (e) => {
+      row.querySelector(".run-more").addEventListener("click", (e) => {
         e.stopPropagation();
-        openEditRunModal(run);
+        openRunDrawer(run);
       });
 
-      list.appendChild(item);
+      list.appendChild(row);
     }
   }
 
@@ -840,9 +659,7 @@
       if (!state.metricsData.series[key]) state.metricsData.series[key] = {};
       const byRun = resp.series[key] || {};
       for (const runId of fetchedRunIds) {
-        if (byRun[runId]) {
-          state.metricsData.series[key][runId] = byRun[runId];
-        }
+        if (byRun[runId]) state.metricsData.series[key][runId] = byRun[runId];
       }
     }
     state.metricsData.keys = Array.from(keySet).sort();
@@ -941,9 +758,7 @@
         !runMeta ||
         runMeta.updated_at !== synced.updatedAt ||
         (runMeta.last_step != null && runMeta.last_step > synced.lastStep);
-      if (!hasUpdate) {
-        continue;
-      }
+      if (!hasUpdate) continue;
       if (synced.downsampled || synced.pointCount >= DELTA_CAP) {
         fullIds.push(runId);
       } else {
@@ -991,34 +806,25 @@
     }
   }
 
-  async function loadHealth() {
-    const pill = $("health-pill");
-    const txt = $("health-text");
-    try {
-      const h = await fetch("/api/v1/health").then((r) => r.json());
-      pill.className = "health-pill ok";
-      txt.textContent = `${h.run_count} runs · ${formatNum(h.metric_point_count)} pts`;
-    } catch {
-      pill.className = "health-pill err";
-      txt.textContent = "offline";
-    }
-  }
-
-  async function loadProjectsAndRuns(autoSelectInitial = false, forceFull = false) {
+  async function loadAll(autoSelect = false, forceFull = false) {
     const projects = await apiFetch("/api/v1/projects");
-    state.projects = projects;
     const sel = $("project-select");
-    const prev = state.currentProject;
 
-    sel.innerHTML = `<option value="">All Projects</option>` + projects
-      .map((p) => `<option value="${escapeHtml(p.project)}">${escapeHtml(p.project)} (${p.run_count})</option>`)
-      .join("");
-
-    if (prev && projects.some((p) => p.project === prev)) {
-      sel.value = prev;
-    } else if (autoSelectInitial && projects.length > 0) {
-      state.currentProject = projects[0].project;
-      sel.value = state.currentProject;
+    if (projects.length > 1) {
+      sel.classList.remove("hidden");
+      const prev = state.currentProject;
+      sel.innerHTML = `<option value="">All projects</option>` + projects
+        .map((p) => `<option value="${escapeHtml(p.project)}">${escapeHtml(p.project)}</option>`)
+        .join("");
+      if (prev && projects.some((p) => p.project === prev)) {
+        sel.value = prev;
+      } else if (autoSelect) {
+        state.currentProject = projects[0].project;
+        sel.value = state.currentProject;
+      }
+    } else {
+      sel.classList.add("hidden");
+      state.currentProject = projects.length === 1 ? projects[0].project : "";
     }
 
     const hadNoRuns = state.runs.length === 0;
@@ -1026,10 +832,8 @@
     const runs = await apiFetch(`/api/v1/runs${q}`);
     state.runs = runs;
 
-    if ((autoSelectInitial || hadNoRuns) && state.selectedRunIds.size === 0 && runs.length > 0) {
-      for (const r of runs.slice(0, 6)) {
-        state.selectedRunIds.add(r.run_id);
-      }
+    if ((autoSelect || hadNoRuns) && state.selectedRunIds.size === 0 && runs.length > 0) {
+      for (const r of runs.slice(0, 6)) state.selectedRunIds.add(r.run_id);
     } else {
       const valid = new Set(runs.map((r) => r.run_id));
       for (const id of Array.from(state.selectedRunIds)) {
@@ -1041,55 +845,13 @@
     }
 
     renderRunsList();
-    await refreshActiveView(forceFull);
-  }
-
-  async function refreshActiveView(forceFull = false) {
-    if (state.activeTab === "charts") {
-      await syncChartsData(forceFull);
-    } else if (state.activeTab === "config") {
-      renderConfigDiff();
-    } else if (state.activeTab === "evals") {
-      await renderEvals();
-    } else if (state.activeTab === "media") {
-      await renderMedia();
-    }
-  }
-
-  function scheduleRefresh() {
-    if (state.refreshTimer) clearInterval(state.refreshTimer);
-    if (state.refreshMs > 0) {
-      state.refreshTimer = setInterval(async () => {
-        if (document.hidden) return;
-        try {
-          await loadHealth();
-          await loadProjectsAndRuns(false, false);
-        } catch (err) {
-          console.warn("auto-refresh failed:", err);
-        }
-      }, state.refreshMs);
-    }
-  }
-
-  function openTokenModal() {
-    $("token-input").value = state.token;
-    $("token-modal").classList.remove("hidden");
-    $("token-input").focus();
-  }
-
-  function openEditRunModal(run) {
-    $("edit-run-id").value = run.run_id;
-    $("edit-run-name").value = run.name;
-    $("edit-run-group").value = run.group || "";
-    $("edit-run-tags").value = (run.tags || []).join(", ");
-    $("edit-run-notes").value = run.notes || "";
-    $("edit-run-modal").classList.remove("hidden");
+    await syncChartsData(forceFull);
   }
 
   function bindEvents() {
-    $("btn-sidebar").addEventListener("click", () => {
-      $("sidebar").classList.toggle("collapsed");
-      setTimeout(resizeAllCharts, 20);
+    window.addEventListener("mousemove", (e) => {
+      state.pointer.x = e.clientX;
+      state.pointer.y = e.clientY;
     });
 
     $("btn-theme").addEventListener("click", () => {
@@ -1100,35 +862,7 @@
       state.currentProject = e.target.value;
       state.selectedRunIds.clear();
       resetMetricCache();
-      loadProjectsAndRuns(true, true).catch(console.error);
-    });
-
-    document.querySelectorAll(".tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-view").forEach((v) => v.classList.remove("active"));
-        btn.classList.add("active");
-        state.activeTab = btn.dataset.tab;
-        $(`view-${state.activeTab}`).classList.add("active");
-        refreshActiveView(false).catch(console.error);
-      });
-    });
-
-    $("run-search").addEventListener("input", (e) => {
-      state.runFilter = e.target.value;
-      renderRunsList();
-    });
-
-    $("btn-select-all").addEventListener("click", () => {
-      state.runs.forEach((r) => state.selectedRunIds.add(r.run_id));
-      renderRunsList();
-      refreshActiveView(false).catch(console.error);
-    });
-
-    $("btn-select-none").addEventListener("click", () => {
-      state.selectedRunIds.clear();
-      renderRunsList();
-      refreshActiveView(false).catch(console.error);
+      loadAll(true, true).catch(console.error);
     });
 
     document.querySelectorAll("#xaxis-group .seg").forEach((btn) => {
@@ -1137,31 +871,9 @@
         btn.classList.add("active");
         state.xAxis = btn.dataset.xaxis;
         state.zoomRange = null;
-        refreshActiveView(true).catch(console.error);
+        $("btn-reset-zoom").classList.add("hidden");
+        syncChartsData(true).catch(console.error);
       });
-    });
-
-    document.querySelectorAll("#cols-group .seg").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#cols-group .seg").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.cols = parseInt(btn.dataset.cols, 10);
-        document.querySelectorAll(".charts-grid").forEach((g) => {
-          g.className = `charts-grid cols-${state.cols}`;
-        });
-        setTimeout(resizeAllCharts, 20);
-      });
-    });
-
-    $("ema-slider").addEventListener("input", (e) => {
-      state.ema = parseFloat(e.target.value);
-      $("ema-val").textContent = state.ema.toFixed(2);
-      if (state.metricsData) syncAllCharts(false);
-    });
-
-    $("chk-raw-shadow").addEventListener("change", (e) => {
-      state.showRawShadow = e.target.checked;
-      if (state.metricsData) syncAllCharts(false);
     });
 
     $("metric-search").addEventListener("input", (e) => {
@@ -1170,116 +882,52 @@
     });
 
     $("btn-reset-zoom").addEventListener("click", resetZoom);
-
-    $("chk-diff-only").addEventListener("change", (e) => {
-      state.diffOnly = e.target.checked;
-      renderConfigDiff();
-    });
-
-    $("config-search").addEventListener("input", (e) => {
-      state.configFilter = e.target.value;
-      renderConfigDiff();
-    });
-
-    $("refresh-select").addEventListener("change", (e) => {
-      state.refreshMs = parseInt(e.target.value, 10);
-      scheduleRefresh();
-    });
-
-    $("btn-refresh").addEventListener("click", () => {
-      loadHealth();
-      loadProjectsAndRuns(false, true).catch(console.error);
-    });
-
-    $("btn-sync-play").addEventListener("click", () => {
-      document.querySelectorAll("#media-container video").forEach((v) => v.play());
-    });
-    $("btn-sync-pause").addEventListener("click", () => {
-      document.querySelectorAll("#media-container video").forEach((v) => v.pause());
-    });
-    $("btn-sync-restart").addEventListener("click", () => {
-      document.querySelectorAll("#media-container video").forEach((v) => {
-        v.currentTime = 0;
-        v.play();
-      });
-    });
-
     $("btn-close-modal").addEventListener("click", closeChartModal);
     $("chart-modal").addEventListener("click", (e) => {
       if (e.target === $("chart-modal")) closeChartModal();
     });
 
-    $("btn-token").addEventListener("click", openTokenModal);
-    $("btn-close-token").addEventListener("click", () => $("token-modal").classList.add("hidden"));
-    $("btn-clear-token").addEventListener("click", () => {
-      state.token = "";
-      localStorage.removeItem("sb_token");
-      $("token-modal").classList.add("hidden");
-    });
-    $("btn-save-token").addEventListener("click", () => {
-      state.token = $("token-input").value.trim();
-      localStorage.setItem("sb_token", state.token);
-      $("token-modal").classList.add("hidden");
-      loadProjectsAndRuns(true, true).catch(console.error);
-    });
-
-    $("btn-close-edit").addEventListener("click", () => $("edit-run-modal").classList.add("hidden"));
-    $("btn-save-run").addEventListener("click", async () => {
-      const id = $("edit-run-id").value;
-      const tags = $("edit-run-tags").value
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const group = $("edit-run-group").value.trim();
-      const notes = $("edit-run-notes").value.trim();
-      try {
-        await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: $("edit-run-name").value.trim(),
-            group: group ? group : null,
-            notes: notes ? notes : null,
-            tags,
-          }),
-        });
-        $("edit-run-modal").classList.add("hidden");
-        await loadProjectsAndRuns(false, false);
-        syncAllCharts(true);
-      } catch (err) {
-        alert(err.message);
-      }
+    $("btn-close-drawer").addEventListener("click", closeRunDrawer);
+    $("run-drawer").addEventListener("click", (e) => {
+      if (e.target === $("run-drawer")) closeRunDrawer();
     });
 
     $("btn-delete-run").addEventListener("click", async () => {
-      const id = $("edit-run-id").value;
-      if (!confirm(`Permanently delete run "${id}" and all its metrics/media?`)) return;
+      const id = state.drawerRunId;
+      if (!id || !confirm("Delete this run and all its metrics?")) return;
       try {
         await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
         state.selectedRunIds.delete(id);
         state.runSyncState.delete(id);
-        $("edit-run-modal").classList.add("hidden");
-        await loadProjectsAndRuns(false, false);
+        closeRunDrawer();
+        await loadAll(false, false);
       } catch (err) {
-        alert(err.message);
+        if (err.message !== "Unauthorized") alert(err.message);
       }
     });
 
-    window.addEventListener("resize", () => {
-      resizeAllCharts();
+    $("btn-close-token").addEventListener("click", () => $("token-modal").classList.add("hidden"));
+    $("btn-save-token").addEventListener("click", () => {
+      state.token = $("token-input").value.trim();
+      localStorage.setItem("sb_token", state.token);
+      $("token-modal").classList.add("hidden");
+      loadAll(true, true).catch(console.error);
     });
+
+    window.addEventListener("resize", resizeAllCharts);
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeChartModal();
+        closeRunDrawer();
         $("token-modal").classList.add("hidden");
-        $("edit-run-modal").classList.add("hidden");
       }
     });
   }
 
   applyTheme(state.theme);
   bindEvents();
-  loadHealth();
-  loadProjectsAndRuns(true, true).catch(console.error);
-  scheduleRefresh();
+  loadAll(true, true).catch(console.error);
+  setInterval(() => {
+    if (!document.hidden) loadAll(false, false).catch(() => {});
+  }, REFRESH_MS);
 })();
