@@ -149,25 +149,28 @@
 
   function openSettings(pane = "appearance") {
     closeMobileSidebar();
-    selectSettingsPane(pane);
+    $("settings-dialog").classList.remove("mobile-detail");
+    selectSettingsPane(pane, false);
     syncSettingsControls();
     $("settings-modal").classList.remove("hidden");
   }
 
   function closeSettings() {
     $("settings-modal").classList.add("hidden");
+    $("settings-dialog").classList.remove("mobile-detail");
   }
 
-  function selectSettingsPane(pane) {
+  function selectSettingsPane(pane, enterDetail = false) {
     document.querySelectorAll(".settings-nav-item").forEach((b) => {
       b.classList.toggle("active", b.dataset.pane === pane);
     });
     document.querySelectorAll(".settings-pane").forEach((p) => {
       p.classList.toggle("active", p.dataset.pane === pane);
     });
-    $("settings-pane-title").textContent = isMobileViewport()
-      ? "Settings"
-      : (PANE_TITLES[pane] || "Settings");
+    $("settings-pane-title").textContent = PANE_TITLES[pane] || "Settings";
+    if (enterDetail && isMobileViewport()) {
+      $("settings-dialog").classList.add("mobile-detail");
+    }
   }
 
   function fallbackColor(runId) {
@@ -406,6 +409,21 @@
     }
   }
 
+  const COPY_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
+  const CHECK_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
+
+  function toggleRunSelection(runId) {
+    if (state.selectedRunIds.has(runId)) {
+      state.selectedRunIds.delete(runId);
+      if (state.pinnedRunId === runId) state.pinnedRunId = null;
+      if (state.hoveredRunId === runId) state.hoveredRunId = null;
+    } else {
+      state.selectedRunIds.add(runId);
+    }
+    renderRunsList();
+    syncChartsData(false).catch(console.error);
+  }
+
   function openRunMenu(run, anchorEl) {
     const menu = $("run-menu");
     if (state.menuRunId === run.run_id && !menu.classList.contains("hidden")) {
@@ -417,8 +435,34 @@
     const isPinned = state.pinnedRunId === run.run_id;
     const canSpotlight = isSelected && state.selectedRunIds.size >= 2;
     const currentColor = getRunColor(run.run_id);
+    const stepStr = run.last_step != null ? `step ${run.last_step}` : "starting";
+    const wallStr = formatDuration(run.last_wall_s);
 
     menu.innerHTML = "";
+
+    const meta = document.createElement("div");
+    meta.className = "menu-meta";
+    meta.innerHTML = `<span class="menu-meta-state ${escapeHtml(run.state)}">${escapeHtml(run.state)}</span><span>${stepStr} · ${wallStr}</span>`;
+    menu.appendChild(meta);
+
+    const sep0 = document.createElement("div");
+    sep0.className = "menu-sep";
+    menu.appendChild(sep0);
+
+    const visBtn = document.createElement("button");
+    visBtn.type = "button";
+    visBtn.className = "menu-item";
+    visBtn.innerHTML = `
+      <span class="menu-item-left">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${isSelected ? `<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>` : `<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>`}</svg>
+        <span>${isSelected ? "Hide from charts" : "Show on charts"}</span>
+      </span>`;
+    visBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeRunMenu();
+      toggleRunSelection(run.run_id);
+    });
+    menu.appendChild(visBtn);
 
     const spotBtn = document.createElement("button");
     spotBtn.type = "button";
@@ -517,8 +561,18 @@
     menu.classList.remove("hidden");
     const rect = anchorEl.getBoundingClientRect();
     const mRect = menu.getBoundingClientRect();
-    const left = Math.min(rect.right + 8, window.innerWidth - mRect.width - 12);
-    const top = Math.min(rect.top - 4, window.innerHeight - mRect.height - 12);
+    let left;
+    let top;
+    if (isMobileViewport()) {
+      left = Math.min(rect.left + 8, window.innerWidth - mRect.width - 12);
+      top = rect.bottom + 6;
+      if (top + mRect.height > window.innerHeight - 12) {
+        top = rect.top - mRect.height - 6;
+      }
+    } else {
+      left = Math.min(rect.right + 8, window.innerWidth - mRect.width - 12);
+      top = Math.min(rect.top - 4, window.innerHeight - mRect.height - 12);
+    }
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;
 
@@ -815,7 +869,7 @@
         const chead = document.createElement("div");
         chead.className = "card-head";
         chead.innerHTML = `<span class="card-title" title="${escapeHtml(metricKey)}">${escapeHtml(shortTitle)}</span>`
-          + `<div class="card-right"><span class="card-val"></span><button type="button" class="card-expand" title="Expand">⤢</button></div>`;
+          + `<div class="card-right"><span class="card-val"></span><button type="button" class="card-expand" aria-label="Expand" title="Expand"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button></div>`;
         chead.querySelector(".card-expand").addEventListener("click", () => openChartModal(metricKey));
 
         const valEl = chead.querySelector(".card-val");
@@ -907,77 +961,25 @@
     }
   }
 
-  function flattenConfig(obj, prefix = "", out = []) {
-    if (obj === null || obj === undefined) return out;
-    if (typeof obj !== "object" || Array.isArray(obj)) {
-      out.push([prefix || "value", formatConfigValue(obj)]);
-      return out;
-    }
-    const keys = Object.keys(obj).sort();
-    for (const k of keys) {
-      const next = prefix ? `${prefix}.${k}` : k;
-      const v = obj[k];
-      if (v && typeof v === "object" && !Array.isArray(v)) {
-        flattenConfig(v, next, out);
-      } else {
-        out.push([next, formatConfigValue(v)]);
-      }
-    }
-    return out;
-  }
-
-  function formatConfigValue(v) {
-    if (v === null || v === undefined) return "—";
-    if (typeof v === "string") return v;
-    if (typeof v === "boolean" || typeof v === "number") return String(v);
-    if (Array.isArray(v)) {
-      if (v.length === 0) return "[]";
-      if (v.every((x) => typeof x !== "object" || x === null)) {
-        return v.join(", ");
-      }
-      return JSON.stringify(v);
-    }
-    return JSON.stringify(v);
-  }
-
-  function renderDetailsConfig(run, filterText = "") {
-    const list = $("details-config-list");
-    const entries = flattenConfig(run.config || {});
-    const q = filterText.trim().toLowerCase();
-    const visible = q
-      ? entries.filter(([k, v]) => k.toLowerCase().includes(q) || v.toLowerCase().includes(q))
-      : entries;
-
-    if (!visible.length) {
-      list.innerHTML = `<div class="kv-empty">${entries.length ? "No matching keys" : "No configuration recorded"}</div>`;
-      return;
-    }
-
-    list.innerHTML = visible
-      .map(([k, v]) => `<div class="kv-row"><span class="kv-key">${escapeHtml(k)}</span><span class="kv-val">${escapeHtml(v)}</span></div>`)
-      .join("");
-  }
-
   function openRunDetails(run) {
     closeMobileSidebar();
     state.detailsRun = run;
     $("details-dot").style.background = getRunColor(run.run_id);
     $("details-title").textContent = run.name;
-    const pill = $("details-state");
-    pill.className = `state-pill ${run.state}`;
-    pill.innerHTML = (run.state === "running" ? `<span class="live-dot"></span>` : "") + escapeHtml(run.state);
+    const st = $("details-state");
+    st.className = `details-state ${run.state}`;
+    st.textContent = run.state;
 
     const envStr = run.last_env_steps ? formatNum(run.last_env_steps) : "0";
-    $("details-overview").innerHTML = `
-      <div class="overview-cell"><div class="overview-label">Step</div><div class="overview-value">${run.last_step ?? 0}</div></div>
-      <div class="overview-cell"><div class="overview-label">Wall Time</div><div class="overview-value">${formatDuration(run.last_wall_s)}</div></div>
-      <div class="overview-cell"><div class="overview-label">Env Steps</div><div class="overview-value">${envStr}</div></div>
-      <div class="overview-cell"><div class="overview-label">Run ID</div><div class="overview-value id-val" title="${escapeHtml(run.run_id)}">${escapeHtml(run.run_id)}</div></div>
+    $("details-meta").innerHTML = `
+      <div class="meta-item"><span class="meta-label">Step</span><span class="meta-value">${run.last_step ?? 0}</span></div>
+      <div class="meta-item"><span class="meta-label">Wall Time</span><span class="meta-value">${formatDuration(run.last_wall_s)}</span></div>
+      <div class="meta-item"><span class="meta-label">Env Steps</span><span class="meta-value">${envStr}</span></div>
+      <div class="meta-item"><span class="meta-label">Run ID</span><span class="meta-value id-val" title="${escapeHtml(run.run_id)}">${escapeHtml(run.run_id)}</span></div>
     `;
 
-    $("details-config-search").value = "";
-    $("btn-copy-config").textContent = "Copy JSON";
-    renderDetailsConfig(run, "");
+    $("btn-copy-config").innerHTML = COPY_ICON;
+    $("details-config-json").textContent = JSON.stringify(run.config || {}, null, 2);
     $("run-modal").classList.remove("hidden");
   }
 
@@ -1003,25 +1005,15 @@
       row.dataset.runId = run.run_id;
       row.className = "run-row"
         + (selected ? " selected" : "")
+        + (run.state === "running" ? " running" : "")
         + (isPinned ? " pinned" : "")
         + (state.menuRunId === run.run_id ? " menu-open" : "")
         + (activeId && selected && run.run_id !== activeId ? " dimmed" : "")
         + (activeId && run.run_id === activeId ? " focused" : "");
 
-      const live = run.state === "running" ? `<span class="live-dot" title="Running"></span>` : "";
-      const stepStr = run.last_step != null ? `step ${run.last_step}` : "starting";
-      const wallStr = formatDuration(run.last_wall_s);
-
       row.innerHTML = `
-        <span class="run-swatch" style="background:${color};color:${color}"></span>
-        <div class="run-info">
-          <div class="run-name-line">
-            <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>
-            ${live}
-          </div>
-          <div class="run-sub">${stepStr} · ${wallStr}</div>
-        </div>
-        <button type="button" class="run-menu-btn" aria-label="Run actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></button>`;
+        <button type="button" class="run-swatch-btn" aria-label="Toggle visibility" title="${selected ? "Hide from charts" : "Show on charts"}"><span class="run-swatch" style="background:${color};color:${color}"></span></button>
+        <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>`;
 
       row.addEventListener("mouseenter", () => {
         if (!state.selectedRunIds.has(run.run_id)) return;
@@ -1035,22 +1027,16 @@
         }
       });
 
-      row.querySelector(".run-menu-btn").addEventListener("click", (e) => {
+      row.querySelector(".run-swatch-btn").addEventListener("click", (e) => {
         e.stopPropagation();
-        openRunMenu(run, e.currentTarget);
+        closeRunMenu();
+        toggleRunSelection(run.run_id);
       });
 
       row.addEventListener("click", (e) => {
-        if (e.target.closest(".run-menu-btn")) return;
-        if (state.selectedRunIds.has(run.run_id)) {
-          state.selectedRunIds.delete(run.run_id);
-          if (state.pinnedRunId === run.run_id) state.pinnedRunId = null;
-          if (state.hoveredRunId === run.run_id) state.hoveredRunId = null;
-        } else {
-          state.selectedRunIds.add(run.run_id);
-        }
-        renderRunsList();
-        syncChartsData(false).catch(console.error);
+        if (e.target.closest(".run-swatch-btn")) return;
+        e.stopPropagation();
+        openRunMenu(run, row);
       });
 
       list.appendChild(row);
@@ -1272,7 +1258,7 @@
     });
 
     document.addEventListener("click", (e) => {
-      if (!e.target.closest("#run-menu") && !e.target.closest(".run-menu-btn")) {
+      if (!e.target.closest("#run-menu") && !e.target.closest(".run-row")) {
         closeRunMenu();
       }
     });
@@ -1287,13 +1273,18 @@
     $("sidebar-backdrop").addEventListener("click", closeMobileSidebar);
 
     $("btn-settings").addEventListener("click", () => openSettings("appearance"));
-    $("btn-close-settings").addEventListener("click", closeSettings);
+    document.querySelectorAll(".settings-close").forEach((btn) => {
+      btn.addEventListener("click", closeSettings);
+    });
+    $("btn-settings-back").addEventListener("click", () => {
+      $("settings-dialog").classList.remove("mobile-detail");
+    });
     $("settings-modal").addEventListener("click", (e) => {
       if (e.target === $("settings-modal")) closeSettings();
     });
 
     document.querySelectorAll(".settings-nav-item").forEach((btn) => {
-      btn.addEventListener("click", () => selectSettingsPane(btn.dataset.pane));
+      btn.addEventListener("click", () => selectSettingsPane(btn.dataset.pane, true));
     });
 
     document.querySelectorAll("#theme-group .seg").forEach((btn) => {
@@ -1338,28 +1329,19 @@
     });
 
     $("btn-close-details").addEventListener("click", closeRunDetails);
-    $("btn-done-details").addEventListener("click", closeRunDetails);
     $("run-modal").addEventListener("click", (e) => {
       if (e.target === $("run-modal")) closeRunDetails();
-    });
-
-    $("details-config-search").addEventListener("input", (e) => {
-      if (state.detailsRun) renderDetailsConfig(state.detailsRun, e.target.value);
     });
 
     $("btn-copy-config").addEventListener("click", async () => {
       if (!state.detailsRun) return;
       try {
         await navigator.clipboard.writeText(JSON.stringify(state.detailsRun.config || {}, null, 2));
-        $("btn-copy-config").textContent = "Copied";
+        $("btn-copy-config").innerHTML = CHECK_ICON;
         setTimeout(() => {
-          if ($("btn-copy-config")) $("btn-copy-config").textContent = "Copy JSON";
+          if ($("btn-copy-config")) $("btn-copy-config").innerHTML = COPY_ICON;
         }, 1400);
       } catch {}
-    });
-
-    $("btn-delete-run").addEventListener("click", () => {
-      if (state.detailsRun) deleteRunById(state.detailsRun.run_id);
     });
 
     window.addEventListener("resize", resizeAllCharts);

@@ -50,32 +50,45 @@
   <div id="run-menu" class="run-menu hidden" role="menu"></div>
 
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="settings-dialog">
+    <div id="settings-dialog" class="settings-dialog">
       <nav class="settings-nav">
-        <div class="settings-nav-title">Settings</div>
-        <button type="button" class="settings-nav-item active" data-pane="appearance">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
-          <span>Appearance</span>
-        </button>
-        <button type="button" class="settings-nav-item" data-pane="charts">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
-          <span>Charts</span>
-        </button>
-        <button type="button" class="settings-nav-item" data-pane="sync">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-          <span>Refresh</span>
-        </button>
+        <div class="settings-nav-head">
+          <span class="settings-nav-title">Settings</span>
+          <button type="button" class="icon-btn mobile-only settings-close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <div class="settings-nav-scroll">
+          <div class="settings-nav-group">
+            <button type="button" class="settings-nav-item active" data-pane="appearance">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+              <span>Appearance</span>
+              <svg class="settings-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+            <button type="button" class="settings-nav-item" data-pane="charts">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+              <span>Charts</span>
+              <svg class="settings-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+            <button type="button" class="settings-nav-item" data-pane="sync">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              <span>Refresh</span>
+              <svg class="settings-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+          </div>
+        </div>
       </nav>
 
       <div class="settings-content">
         <div class="settings-head">
+          <button id="btn-settings-back" type="button" class="settings-back mobile-only" aria-label="Back">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>Settings</span>
+          </button>
           <span id="settings-pane-title" class="settings-pane-title">Appearance</span>
-          <button id="btn-close-settings" type="button" class="icon-btn" aria-label="Close">✕</button>
+          <button id="btn-close-settings" type="button" class="icon-btn settings-close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
 
         <div class="settings-body">
           <div class="settings-pane active" data-pane="appearance">
-            <div class="settings-mobile-title">Appearance</div>
             <div class="settings-group">
               <div class="settings-row">
                 <div class="settings-row-text">
@@ -92,7 +105,6 @@
           </div>
 
           <div class="settings-pane" data-pane="charts">
-            <div class="settings-mobile-title">Charts</div>
             <div class="settings-group">
               <div class="settings-row">
                 <div class="settings-row-text">
@@ -120,7 +132,6 @@
           </div>
 
           <div class="settings-pane" data-pane="sync">
-            <div class="settings-mobile-title">Refresh</div>
             <div class="settings-group">
               <div class="settings-row">
                 <div class="settings-row-text">
@@ -146,7 +157,7 @@
     <div class="modal-surface modal-wide">
       <div class="modal-head">
         <span id="modal-chart-title" class="modal-title"></span>
-        <button id="btn-close-modal" type="button" class="icon-btn" aria-label="Close">✕</button>
+        <button id="btn-close-modal" type="button" class="icon-btn" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
       <div id="modal-chart-body" class="modal-chart-body"></div>
     </div>
@@ -158,27 +169,23 @@
         <div class="details-title-wrap">
           <span id="details-dot" class="details-dot"></span>
           <span id="details-title" class="details-title"></span>
-          <span id="details-state" class="state-pill"></span>
+          <span id="details-state" class="details-state"></span>
         </div>
-        <button id="btn-close-details" type="button" class="icon-btn" aria-label="Close">✕</button>
+        <button id="btn-close-details" type="button" class="icon-btn" aria-label="Close"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
 
       <div class="details-body">
-        <div id="details-overview" class="details-overview"></div>
+        <div id="details-meta" class="details-meta"></div>
 
-        <div class="details-sec-bar">
-          <span class="details-sec-title">Configuration</span>
-          <div class="details-sec-tools">
-            <input id="details-config-search" type="search" class="details-search" placeholder="Filter keys…" />
-            <button id="btn-copy-config" type="button" class="link-btn">Copy JSON</button>
+        <div class="details-sec">
+          <div class="details-sec-bar">
+            <span class="details-sec-title">Configuration</span>
+            <button id="btn-copy-config" type="button" class="icon-btn" aria-label="Copy configuration" title="Copy">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            </button>
           </div>
+          <pre id="details-config-json" class="details-json"></pre>
         </div>
-        <div id="details-config-list" class="details-kv-card"></div>
-      </div>
-
-      <div class="details-foot">
-        <button id="btn-delete-run" type="button" class="btn-danger-ghost">Delete run</button>
-        <button id="btn-done-details" type="button" class="btn-solid">Done</button>
       </div>
     </div>
   </div>
