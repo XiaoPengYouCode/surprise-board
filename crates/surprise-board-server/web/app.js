@@ -57,6 +57,8 @@
     modalMetricKey: null,
     drawerRunId: null,
     colorPopoverRunId: null,
+    hoveredRunId: null,
+    pinnedRunId: null,
     zoomRange: null,
     pointer: { x: 0, y: 0 },
   };
@@ -272,6 +274,56 @@
     return null;
   }
 
+  function activeSpotlightRunId() {
+    if (state.selectedRunIds.size < 2) return null;
+    const candidate = state.hoveredRunId || state.pinnedRunId;
+    return candidate && state.selectedRunIds.has(candidate) ? candidate : null;
+  }
+
+  function applySpotlightToPlot(plot, meta, activeId) {
+    if (!plot) return;
+    if (!activeId) {
+      for (const m of meta) {
+        if (plot.series[m.seriesIdx]) plot.series[m.seriesIdx].width = 1.7;
+      }
+      plot.setSeries(null, { focus: true });
+      return;
+    }
+    const target = meta.find((m) => m.runId === activeId);
+    for (const m of meta) {
+      if (plot.series[m.seriesIdx]) {
+        plot.series[m.seriesIdx].width = m.runId === activeId ? 2.25 : 1.35;
+      }
+    }
+    if (target) {
+      plot.setSeries(target.seriesIdx, { focus: true });
+    } else {
+      plot.setSeries(null, { focus: true });
+    }
+  }
+
+  function applySpotlight() {
+    const activeId = activeSpotlightRunId();
+    for (const slot of state.chartSlots.values()) {
+      if (slot.plot) applySpotlightToPlot(slot.plot, slot.meta, activeId);
+    }
+    if (state.modalChart) {
+      applySpotlightToPlot(state.modalChart.plot, state.modalChart.ref.meta, activeId);
+    }
+    document.querySelectorAll("#runs-list .run-row").forEach((row) => {
+      const id = row.dataset.runId;
+      const isSelected = state.selectedRunIds.has(id);
+      row.classList.toggle("dimmed", Boolean(activeId && isSelected && id !== activeId));
+      row.classList.toggle("focused", Boolean(activeId && id === activeId));
+      const pinBtn = row.querySelector(".run-focus");
+      if (pinBtn) {
+        const isPinned = state.pinnedRunId === id;
+        pinBtn.classList.toggle("pinned", isPinned);
+        pinBtn.style.color = isPinned ? getRunColor(id) : "";
+      }
+    });
+  }
+
   function showTooltip(slotRef, idx) {
     const tip = $("tooltip");
     if (idx == null || !slotRef.data[0] || idx >= slotRef.data[0].length) {
@@ -281,10 +333,12 @@
     const xVal = slotRef.data[0][idx];
     const axisLabel =
       state.xAxis === "wall_clock" ? "Time" : state.xAxis === "env_steps" ? "Env" : "Step";
+    const activeId = activeSpotlightRunId();
     const rows = slotRef.meta
       .map((m) => {
         const v = slotRef.data[m.seriesIdx][idx];
-        return `<div class="tt-row">
+        const cls = activeId && m.runId !== activeId ? "tt-row dimmed" : "tt-row";
+        return `<div class="${cls}">
           <span class="tt-left"><span class="tt-dot" style="background:${m.color}"></span><span class="tt-name">${escapeHtml(m.label)}</span></span>
           <span class="tt-val">${formatNum(v)}</span>
         </div>`;
@@ -414,8 +468,10 @@
           size: 50,
         },
       ],
+      focus: { alpha: 0.16 },
       cursor: {
-        sync: isModal ? undefined : { key: state.syncGroup.key },
+        focus: { prox: 28 },
+        sync: isModal ? undefined : { key: state.syncGroup.key, setSeries: true },
         drag: { x: true, y: false },
         points: { size: 5.5, width: 1.5 },
       },
@@ -505,6 +561,7 @@
       if (state.zoomRange) {
         slot.plot.setScale("x", { min: state.zoomRange[0], max: state.zoomRange[1] });
       }
+      applySpotlightToPlot(slot.plot, slot.meta, activeSpotlightRunId());
       slot.dirty = false;
       return;
     }
@@ -517,6 +574,7 @@
     const opts = makeChartOptions(width, CHART_H, seriesCfg, slot, false);
     slot.plot = new uPlot(opts, data, slot.host);
     slot.seriesSig = sig;
+    applySpotlightToPlot(slot.plot, slot.meta, activeSpotlightRunId());
     slot.dirty = false;
   }
 
@@ -743,16 +801,25 @@
       return;
     }
 
+    const activeId = activeSpotlightRunId();
     list.innerHTML = "";
     for (const run of state.runs) {
       const selected = state.selectedRunIds.has(run.run_id);
       const color = getRunColor(run.run_id);
+      const isPinned = state.pinnedRunId === run.run_id;
       const row = document.createElement("div");
-      row.className = "run-row" + (selected ? " selected" : "");
+      row.dataset.runId = run.run_id;
+      row.className = "run-row"
+        + (selected ? " selected" : "")
+        + (activeId && selected && run.run_id !== activeId ? " dimmed" : "")
+        + (activeId && run.run_id === activeId ? " focused" : "");
 
       const live = run.state === "running" ? `<span class="live-dot" title="Running"></span>` : "";
       const stepStr = run.last_step != null ? `step ${run.last_step}` : "starting";
       const wallStr = formatDuration(run.last_wall_s);
+      const focusBtn = selected
+        ? `<button type="button" class="run-focus${isPinned ? " pinned" : ""}" style="${isPinned ? `color:${color}` : ""}" title="Spotlight run"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></button>`
+        : "";
 
       row.innerHTML = `
         <button type="button" class="run-swatch" style="background:${color}" title="Change color"></button>
@@ -763,7 +830,31 @@
           </div>
           <div class="run-sub">${stepStr} · ${wallStr}</div>
         </div>
-        <button type="button" class="run-more" title="Details">⋯</button>`;
+        <div class="run-actions">
+          ${focusBtn}
+          <button type="button" class="run-more" title="Details">⋯</button>
+        </div>`;
+
+      row.addEventListener("mouseenter", () => {
+        if (!state.selectedRunIds.has(run.run_id)) return;
+        state.hoveredRunId = run.run_id;
+        applySpotlight();
+      });
+      row.addEventListener("mouseleave", () => {
+        if (state.hoveredRunId === run.run_id) {
+          state.hoveredRunId = null;
+          applySpotlight();
+        }
+      });
+
+      const pinEl = row.querySelector(".run-focus");
+      if (pinEl) {
+        pinEl.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.pinnedRunId = state.pinnedRunId === run.run_id ? null : run.run_id;
+          applySpotlight();
+        });
+      }
 
       row.querySelector(".run-swatch").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -771,9 +862,11 @@
       });
 
       row.addEventListener("click", (e) => {
-        if (e.target.closest(".run-more") || e.target.closest(".run-swatch")) return;
+        if (e.target.closest(".run-more") || e.target.closest(".run-swatch") || e.target.closest(".run-focus")) return;
         if (state.selectedRunIds.has(run.run_id)) {
           state.selectedRunIds.delete(run.run_id);
+          if (state.pinnedRunId === run.run_id) state.pinnedRunId = null;
+          if (state.hoveredRunId === run.run_id) state.hoveredRunId = null;
         } else {
           state.selectedRunIds.add(run.run_id);
         }
@@ -1097,6 +1190,10 @@
         e.preventDefault();
         openSettings("appearance");
       } else if (e.key === "Escape") {
+        if (state.pinnedRunId) {
+          state.pinnedRunId = null;
+          applySpotlight();
+        }
         closeColorPopover();
         closeSettings();
         closeChartModal();
