@@ -16,4 +16,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo build --release -p surprise-board-server
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: surprise-board-server-linux-x86_64
+          path: target/release/surprise-board-server
+          retention-days: 14

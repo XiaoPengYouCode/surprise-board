@@ -6,6 +6,8 @@
     "#34d399", "#fb7185", "#38bdf8", "#facc15", "#c084fc",
     "#fb923c", "#60a5fa",
   ];
+  const MAX_POINTS = 1000;
+  const DELTA_CAP = 1200;
 
   const state = {
     token: localStorage.getItem("sb_token") || "",
@@ -26,12 +28,16 @@
     diffOnly: true,
     collapsedSections: new Set(),
     metricsData: null,
+    runSyncState: new Map(),
     runDetails: new Map(),
     refreshMs: 5000,
     refreshTimer: null,
-    charts: new Map(),
+    chartSlots: new Map(),
+    layoutSig: "",
+    observer: null,
     syncGroup: uPlot.sync("sb-sync"),
     modalChart: null,
+    modalMetricKey: null,
     zoomRange: null,
   };
 
@@ -64,7 +70,7 @@
     state.theme = theme;
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("sb_theme", theme);
-    if (state.metricsData) renderCharts();
+    if (state.metricsData) syncAllCharts(true);
   }
 
   function getRunColor(runId) {
@@ -118,11 +124,7 @@
         out[i] = null;
         continue;
       }
-      if (last === null) {
-        last = v;
-      } else {
-        last = alpha * last + (1 - alpha) * v;
-      }
+      last = last === null ? v : alpha * last + (1 - alpha) * v;
       out[i] = last;
     }
     return out;
@@ -134,6 +136,14 @@
     const g = parseInt(clean.slice(2, 4), 16);
     const b = parseInt(clean.slice(4, 6), 16);
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
   function alignSeries(runIds, seriesByRun) {
@@ -150,10 +160,10 @@
       maps.push({ runId, map: m });
     }
     const xs = Array.from(xSet).sort((a, b) => a - b);
-    const aligned = maps.map(({ runId, map }) => {
-      const ys = xs.map((x) => (map.has(x) ? map.get(x) : null));
-      return { runId, raw: ys };
-    });
+    const aligned = maps.map(({ runId, map }) => ({
+      runId,
+      raw: xs.map((x) => (map.has(x) ? map.get(x) : null)),
+    }));
     return { xs, aligned };
   }
 
@@ -193,7 +203,7 @@
         spanGaps: true,
         points: { show: xs.length <= 2, size: 5 },
       });
-      meta.push({ runId: item.runId, label, color, seriesIdx, values: smoothed });
+      meta.push({ runId: item.runId, label, color, seriesIdx });
     }
     return { data, seriesCfg, meta };
   }
@@ -210,9 +220,8 @@
   function updateLegend(legendEl, meta, data, idx) {
     legendEl.innerHTML = "";
     for (const m of meta) {
-      const val = idx != null && data[m.seriesIdx][idx] != null
-        ? data[m.seriesIdx][idx]
-        : lastValid(data[m.seriesIdx]);
+      const arr = data[m.seriesIdx] || [];
+      const val = idx != null && arr[idx] != null ? arr[idx] : lastValid(arr);
       const span = document.createElement("span");
       span.className = "legend-item";
       span.innerHTML = `<span class="legend-swatch" style="background:${m.color}"></span>`
@@ -222,15 +231,7 @@
     }
   }
 
-  function escapeHtml(s) {
-    return String(s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function makeChartOptions(width, height, seriesCfg, legendEl, meta, data, isModal = false) {
+  function makeChartOptions(width, height, seriesCfg, slotRef, isModal = false) {
     const cs = getComputedStyle(document.documentElement);
     const gridColor = cs.getPropertyValue("--chart-grid").trim() || "rgba(148,163,184,0.12)";
     const axisColor = cs.getPropertyValue("--chart-axis").trim() || "#7b8ca6";
@@ -286,7 +287,7 @@
       hooks: {
         setCursor: [
           (u) => {
-            updateLegend(legendEl, meta, data, u.cursor.idx);
+            updateLegend(slotRef.legendEl, slotRef.meta, slotRef.data, u.cursor.idx);
           },
         ],
         setSelect: [
@@ -297,8 +298,8 @@
               const maxX = u.posToVal(u.select.left + u.select.width, "x");
               state.zoomRange = [minX, maxX];
               u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
-              for (const entry of state.charts.values()) {
-                entry.plot.setScale("x", { min: minX, max: maxX });
+              for (const entry of state.chartSlots.values()) {
+                if (entry.plot) entry.plot.setScale("x", { min: minX, max: maxX });
               }
             }
           },
@@ -307,24 +308,97 @@
     };
   }
 
-  function destroyCharts() {
-    for (const entry of state.charts.values()) {
-      entry.plot.destroy();
+  function teardownAllCharts() {
+    if (state.observer) {
+      state.observer.disconnect();
+      state.observer = null;
     }
-    state.charts.clear();
+    for (const slot of state.chartSlots.values()) {
+      if (slot.plot) slot.plot.destroy();
+    }
+    state.chartSlots.clear();
+    state.layoutSig = "";
   }
 
-  function renderCharts() {
-    destroyCharts();
-    const container = $("charts-container");
-    container.innerHTML = "";
+  function ensureObserver() {
+    if (state.observer) return state.observer;
+    const root = $("charts-container");
+    state.observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const key = entry.target.dataset.metricKey;
+          const slot = state.chartSlots.get(key);
+          if (!slot) continue;
+          slot.visible = entry.isIntersecting;
+          if (slot.visible && slot.dirty) {
+            mountOrUpdateSlot(slot, false);
+          }
+        }
+      },
+      { root, rootMargin: "320px 0px" }
+    );
+    return state.observer;
+  }
 
+  function mountOrUpdateSlot(slot, forceRecreate) {
+    if (!state.metricsData) return;
     const selected = Array.from(state.selectedRunIds);
+    const seriesByRun = state.metricsData.series[slot.metricKey] || {};
+    const { xs, aligned } = alignSeries(selected, seriesByRun);
+    if (!xs.length) {
+      if (slot.plot) {
+        slot.plot.destroy();
+        slot.plot = null;
+      }
+      slot.dirty = false;
+      return;
+    }
+
+    const { data, seriesCfg, meta } = buildUPlotData(xs, aligned);
+    const sig = [
+      aligned.map((a) => `${a.runId}:${getRunColor(a.runId)}`).join(","),
+      state.xAxis,
+      state.ema > 0 && state.showRawShadow ? "1" : "0",
+      xs.length <= 2 ? "p" : "l",
+      state.theme,
+    ].join("|");
+
+    slot.data = data;
+    slot.meta = meta;
+
+    if (slot.plot && !forceRecreate && slot.seriesSig === sig) {
+      slot.plot.setData(data, !state.zoomRange);
+      if (state.zoomRange) {
+        slot.plot.setScale("x", { min: state.zoomRange[0], max: state.zoomRange[1] });
+      }
+      updateLegend(slot.legendEl, slot.meta, slot.data, slot.plot.cursor.idx);
+      slot.dirty = false;
+      return;
+    }
+
+    if (slot.plot) {
+      slot.plot.destroy();
+      slot.plot = null;
+    }
+    const width = slot.host.clientWidth || 340;
+    const opts = makeChartOptions(width, 205, seriesCfg, slot, false);
+    slot.plot = new uPlot(opts, data, slot.host);
+    slot.seriesSig = sig;
+    updateLegend(slot.legendEl, slot.meta, slot.data, null);
+    slot.dirty = false;
+  }
+
+  function syncAllCharts(forceRecreate = false) {
+    const selected = Array.from(state.selectedRunIds);
+    const container = $("charts-container");
+
     if (!selected.length) {
+      teardownAllCharts();
       container.innerHTML = `<div class="empty-state"><h3>No runs selected</h3><p>Select one or more runs in the left sidebar to inspect training curves.</p></div>`;
       return;
     }
     if (!state.metricsData || !state.metricsData.keys.length) {
+      teardownAllCharts();
       container.innerHTML = `<div class="empty-state"><h3>No metrics logged yet</h3><p>Metrics will appear here automatically as soon as training logs its first update.</p></div>`;
       return;
     }
@@ -334,9 +408,33 @@
       !filter || k.toLowerCase().includes(filter)
     );
     if (!filteredKeys.length) {
+      teardownAllCharts();
       container.innerHTML = `<div class="empty-state"><h3>No metrics match "${escapeHtml(state.metricFilter)}"</h3></div>`;
       return;
     }
+
+    const nextLayoutSig = filteredKeys.join("\n");
+    if (nextLayoutSig !== state.layoutSig) {
+      rebuildChartLayout(filteredKeys);
+    }
+
+    for (const slot of state.chartSlots.values()) {
+      slot.dirty = true;
+      if (slot.visible) {
+        mountOrUpdateSlot(slot, forceRecreate);
+      }
+    }
+
+    if (state.modalChart && state.modalMetricKey) {
+      updateModalChart();
+    }
+  }
+
+  function rebuildChartLayout(filteredKeys) {
+    teardownAllCharts();
+    const container = $("charts-container");
+    container.innerHTML = "";
+    const obs = ensureObserver();
 
     const priorityOrder = ["train", "eval", "tracking", "reward", "energy", "perf", "curriculum"];
     const groups = new Map();
@@ -367,7 +465,13 @@
         if (state.collapsedSections.has(grpName)) {
           state.collapsedSections.delete(grpName);
           sec.classList.remove("collapsed");
-          resizeAllCharts();
+          requestAnimationFrame(() => {
+            for (const k of keys) {
+              const s = state.chartSlots.get(k);
+              if (s && s.visible && s.dirty) mountOrUpdateSlot(s, false);
+            }
+            resizeAllCharts();
+          });
         } else {
           state.collapsedSections.add(grpName);
           sec.classList.add("collapsed");
@@ -382,12 +486,9 @@
       container.appendChild(sec);
 
       for (const metricKey of keys) {
-        const seriesByRun = state.metricsData.series[metricKey] || {};
-        const { xs, aligned } = alignSeries(selected, seriesByRun);
-        if (!xs.length) continue;
-
         const card = document.createElement("div");
         card.className = "chart-card";
+        card.dataset.metricKey = metricKey;
 
         const shortTitle = metricKey.includes("/") ? metricKey.slice(metricKey.indexOf("/") + 1) : metricKey;
         const chead = document.createElement("div");
@@ -408,26 +509,39 @@
         card.appendChild(legendEl);
         grid.appendChild(card);
 
-        const { data, seriesCfg, meta } = buildUPlotData(xs, aligned);
-        const width = host.clientWidth || 340;
-        const opts = makeChartOptions(width, 205, seriesCfg, legendEl, meta, data, false);
-        const plot = new uPlot(opts, data, host);
-        updateLegend(legendEl, meta, data, null);
-        state.charts.set(metricKey, { plot, host, legendEl, meta, data });
+        const slot = {
+          metricKey,
+          card,
+          host,
+          legendEl,
+          plot: null,
+          visible: false,
+          dirty: true,
+          seriesSig: "",
+          meta: [],
+          data: [[]],
+        };
+        state.chartSlots.set(metricKey, slot);
+        obs.observe(card);
       }
     }
+
+    state.layoutSig = filteredKeys.join("\n");
   }
 
   function resizeAllCharts() {
-    for (const entry of state.charts.values()) {
-      const w = entry.host.clientWidth;
-      if (w > 40) entry.plot.setSize({ width: w, height: 205 });
+    for (const slot of state.chartSlots.values()) {
+      if (!slot.plot) continue;
+      const w = slot.host.clientWidth;
+      if (w > 40) slot.plot.setSize({ width: w, height: 205 });
     }
   }
 
   function resetZoom() {
     state.zoomRange = null;
-    if (state.metricsData) renderCharts();
+    for (const slot of state.chartSlots.values()) {
+      if (slot.plot) slot.plot.setData(slot.data, true);
+    }
   }
 
   function openChartModal(metricKey) {
@@ -436,27 +550,44 @@
     $("modal-chart-title").textContent = `${metricKey}  (${state.xAxis})`;
     body.innerHTML = "";
     modal.classList.remove("hidden");
+    state.modalMetricKey = metricKey;
 
-    const selected = Array.from(state.selectedRunIds);
-    const seriesByRun = (state.metricsData && state.metricsData.series[metricKey]) || {};
-    const { xs, aligned } = alignSeries(selected, seriesByRun);
     const host = document.createElement("div");
     const legendEl = document.createElement("div");
     legendEl.className = "chart-legend";
     body.appendChild(host);
     body.appendChild(legendEl);
 
+    const selected = Array.from(state.selectedRunIds);
+    const seriesByRun = (state.metricsData && state.metricsData.series[metricKey]) || {};
+    const { xs, aligned } = alignSeries(selected, seriesByRun);
     const { data, seriesCfg, meta } = buildUPlotData(xs, aligned);
-    const opts = makeChartOptions(body.clientWidth - 28 || 960, 480, seriesCfg, legendEl, meta, data, true);
-    state.modalChart = new uPlot(opts, data, host);
+    const ref = { legendEl, meta, data };
+    const opts = makeChartOptions(body.clientWidth - 28 || 960, 480, seriesCfg, ref, true);
+    state.modalChart = { plot: new uPlot(opts, data, host), ref };
     updateLegend(legendEl, meta, data, null);
+  }
+
+  function updateModalChart() {
+    if (!state.modalChart || !state.modalMetricKey || !state.metricsData) return;
+    const selected = Array.from(state.selectedRunIds);
+    const seriesByRun = state.metricsData.series[state.modalMetricKey] || {};
+    const { xs, aligned } = alignSeries(selected, seriesByRun);
+    const { data, meta } = buildUPlotData(xs, aligned);
+    state.modalChart.ref.data = data;
+    state.modalChart.ref.meta = meta;
+    if (data.length === state.modalChart.plot.series.length) {
+      state.modalChart.plot.setData(data, true);
+      updateLegend(state.modalChart.ref.legendEl, meta, data, state.modalChart.plot.cursor.idx);
+    }
   }
 
   function closeChartModal() {
     $("chart-modal").classList.add("hidden");
     if (state.modalChart) {
-      state.modalChart.destroy();
+      state.modalChart.plot.destroy();
       state.modalChart = null;
+      state.modalMetricKey = null;
     }
   }
 
@@ -550,7 +681,7 @@
     }
 
     if (!rows.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>No evaluation snapshots recorded yet</h3><p>Use <code>run.log_eval(step, metrics)</code> or sync <code>eval_*.json</code> files.</p></div>`;
+      wrap.innerHTML = `<div class="empty-state"><h3>No evaluation snapshots recorded yet</h3><p>Use <code>run.log_eval(step, metrics)</code> from the SDK to populate this table.</p></div>`;
       return;
     }
 
@@ -604,7 +735,7 @@
     }
 
     if (!items.length) {
-      wrap.innerHTML = `<div class="empty-state"><h3>No videos or images uploaded yet</h3><p>Upload rollout <code>.mp4</code> videos via <code>run.upload_media(...)</code> or <code>surprise-board upload-media</code>.</p></div>`;
+      wrap.innerHTML = `<div class="empty-state"><h3>No videos or images uploaded yet</h3><p>Upload rollout <code>.mp4</code> videos via <code>run.upload_media(...)</code>.</p></div>`;
       return;
     }
 
@@ -682,7 +813,7 @@
           state.selectedRunIds.add(run.run_id);
         }
         renderRunsList();
-        refreshActiveView();
+        refreshActiveView(false).catch(console.error);
       });
 
       item.querySelector(".run-edit-btn").addEventListener("click", (e) => {
@@ -691,6 +822,172 @@
       });
 
       list.appendChild(item);
+    }
+  }
+
+  function resetMetricCache() {
+    state.metricsData = null;
+    state.runSyncState.clear();
+  }
+
+  function mergeFullResponse(resp, fetchedRunIds) {
+    if (!state.metricsData || state.metricsData.x_axis !== resp.x_axis) {
+      state.metricsData = { x_axis: resp.x_axis, keys: [], series: {} };
+    }
+    const keySet = new Set(state.metricsData.keys);
+    for (const key of resp.keys) {
+      keySet.add(key);
+      if (!state.metricsData.series[key]) state.metricsData.series[key] = {};
+      const byRun = resp.series[key] || {};
+      for (const runId of fetchedRunIds) {
+        if (byRun[runId]) {
+          state.metricsData.series[key][runId] = byRun[runId];
+        }
+      }
+    }
+    state.metricsData.keys = Array.from(keySet).sort();
+
+    for (const runId of fetchedRunIds) {
+      let maxStep = null;
+      let downsampled = false;
+      let maxLen = 0;
+      for (const key of resp.keys) {
+        const s = resp.series[key] && resp.series[key][runId];
+        if (!s || !s.steps.length) continue;
+        const last = s.steps[s.steps.length - 1];
+        if (maxStep === null || last > maxStep) maxStep = last;
+        if (s.downsampled) downsampled = true;
+        if (s.x.length > maxLen) maxLen = s.x.length;
+      }
+      const runMeta = state.runs.find((r) => r.run_id === runId);
+      state.runSyncState.set(runId, {
+        xAxis: resp.x_axis,
+        lastStep: maxStep,
+        updatedAt: runMeta ? runMeta.updated_at : 0,
+        downsampled,
+        pointCount: maxLen,
+      });
+    }
+  }
+
+  function mergeDeltaResponse(resp, runId) {
+    if (!state.metricsData || state.metricsData.x_axis !== resp.x_axis) return;
+    const keySet = new Set(state.metricsData.keys);
+    let maxStep = state.runSyncState.get(runId)?.lastStep ?? null;
+    let maxLen = state.runSyncState.get(runId)?.pointCount ?? 0;
+
+    for (const key of resp.keys) {
+      const delta = resp.series[key] && resp.series[key][runId];
+      if (!delta || !delta.steps.length) continue;
+      keySet.add(key);
+      if (!state.metricsData.series[key]) state.metricsData.series[key] = {};
+      const existing = state.metricsData.series[key][runId];
+      if (!existing) {
+        state.metricsData.series[key][runId] = delta;
+        const last = delta.steps[delta.steps.length - 1];
+        if (maxStep === null || last > maxStep) maxStep = last;
+        if (delta.x.length > maxLen) maxLen = delta.x.length;
+      } else {
+        const prevLast = existing.steps.length ? existing.steps[existing.steps.length - 1] : -Infinity;
+        for (let i = 0; i < delta.steps.length; i++) {
+          if (delta.steps[i] > prevLast) {
+            existing.x.push(delta.x[i]);
+            existing.y.push(delta.y[i]);
+            existing.steps.push(delta.steps[i]);
+            existing.total_points += 1;
+          }
+        }
+        const last = existing.steps[existing.steps.length - 1];
+        if (maxStep === null || last > maxStep) maxStep = last;
+        if (existing.x.length > maxLen) maxLen = existing.x.length;
+      }
+    }
+    state.metricsData.keys = Array.from(keySet).sort();
+
+    const runMeta = state.runs.find((r) => r.run_id === runId);
+    state.runSyncState.set(runId, {
+      xAxis: resp.x_axis,
+      lastStep: maxStep,
+      updatedAt: runMeta ? runMeta.updated_at : 0,
+      downsampled: maxLen >= DELTA_CAP,
+      pointCount: maxLen,
+    });
+  }
+
+  async function syncChartsData(forceFull = false) {
+    const selected = Array.from(state.selectedRunIds);
+    if (!selected.length) {
+      resetMetricCache();
+      syncAllCharts(false);
+      return;
+    }
+
+    if (forceFull || (state.metricsData && state.metricsData.x_axis !== state.xAxis)) {
+      resetMetricCache();
+    }
+
+    const fullIds = [];
+    const deltaRuns = [];
+
+    for (const runId of selected) {
+      const runMeta = state.runs.find((r) => r.run_id === runId);
+      const synced = state.runSyncState.get(runId);
+
+      if (!synced || synced.xAxis !== state.xAxis || synced.lastStep === null) {
+        fullIds.push(runId);
+        continue;
+      }
+      const hasUpdate =
+        !runMeta ||
+        runMeta.updated_at !== synced.updatedAt ||
+        (runMeta.last_step != null && runMeta.last_step > synced.lastStep);
+      if (!hasUpdate) {
+        continue;
+      }
+      if (synced.downsampled || synced.pointCount >= DELTA_CAP) {
+        fullIds.push(runId);
+      } else {
+        deltaRuns.push({ runId, afterStep: synced.lastStep });
+      }
+    }
+
+    let changed = false;
+
+    if (fullIds.length > 0) {
+      const resp = await apiFetch("/api/v1/metrics/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          run_ids: fullIds,
+          x_axis: state.xAxis,
+          max_points: MAX_POINTS,
+        }),
+      });
+      mergeFullResponse(resp, fullIds);
+      changed = true;
+    }
+
+    if (deltaRuns.length > 0) {
+      await Promise.all(
+        deltaRuns.map(async ({ runId, afterStep }) => {
+          const resp = await apiFetch("/api/v1/metrics/query", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              run_ids: [runId],
+              x_axis: state.xAxis,
+              max_points: 0,
+              after_step: afterStep,
+            }),
+          });
+          mergeDeltaResponse(resp, runId);
+        })
+      );
+      changed = true;
+    }
+
+    if (changed || !state.layoutSig || state.chartSlots.size === 0 || forceFull) {
+      syncAllCharts(false);
     }
   }
 
@@ -707,7 +1004,7 @@
     }
   }
 
-  async function loadProjectsAndRuns(autoSelectInitial = false) {
+  async function loadProjectsAndRuns(autoSelectInitial = false, forceFull = false) {
     const projects = await apiFetch("/api/v1/projects");
     state.projects = projects;
     const sel = $("project-select");
@@ -724,43 +1021,32 @@
       sel.value = state.currentProject;
     }
 
+    const hadNoRuns = state.runs.length === 0;
     const q = state.currentProject ? `?project=${encodeURIComponent(state.currentProject)}` : "";
     const runs = await apiFetch(`/api/v1/runs${q}`);
     state.runs = runs;
 
-    if (autoSelectInitial && state.selectedRunIds.size === 0 && runs.length > 0) {
+    if ((autoSelectInitial || hadNoRuns) && state.selectedRunIds.size === 0 && runs.length > 0) {
       for (const r of runs.slice(0, 6)) {
         state.selectedRunIds.add(r.run_id);
       }
     } else {
       const valid = new Set(runs.map((r) => r.run_id));
       for (const id of Array.from(state.selectedRunIds)) {
-        if (!valid.has(id)) state.selectedRunIds.delete(id);
+        if (!valid.has(id)) {
+          state.selectedRunIds.delete(id);
+          state.runSyncState.delete(id);
+        }
       }
     }
 
     renderRunsList();
-    await refreshActiveView();
+    await refreshActiveView(forceFull);
   }
 
-  async function refreshActiveView() {
+  async function refreshActiveView(forceFull = false) {
     if (state.activeTab === "charts") {
-      const selected = Array.from(state.selectedRunIds);
-      if (!selected.length) {
-        state.metricsData = null;
-        renderCharts();
-        return;
-      }
-      state.metricsData = await apiFetch("/api/v1/metrics/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          run_ids: selected,
-          x_axis: state.xAxis,
-          max_points: 1000,
-        }),
-      });
-      renderCharts();
+      await syncChartsData(forceFull);
     } else if (state.activeTab === "config") {
       renderConfigDiff();
     } else if (state.activeTab === "evals") {
@@ -777,7 +1063,7 @@
         if (document.hidden) return;
         try {
           await loadHealth();
-          await loadProjectsAndRuns(false);
+          await loadProjectsAndRuns(false, false);
         } catch (err) {
           console.warn("auto-refresh failed:", err);
         }
@@ -813,7 +1099,8 @@
     $("project-select").addEventListener("change", (e) => {
       state.currentProject = e.target.value;
       state.selectedRunIds.clear();
-      loadProjectsAndRuns(true).catch(console.error);
+      resetMetricCache();
+      loadProjectsAndRuns(true, true).catch(console.error);
     });
 
     document.querySelectorAll(".tab").forEach((btn) => {
@@ -823,7 +1110,7 @@
         btn.classList.add("active");
         state.activeTab = btn.dataset.tab;
         $(`view-${state.activeTab}`).classList.add("active");
-        refreshActiveView().catch(console.error);
+        refreshActiveView(false).catch(console.error);
       });
     });
 
@@ -835,13 +1122,13 @@
     $("btn-select-all").addEventListener("click", () => {
       state.runs.forEach((r) => state.selectedRunIds.add(r.run_id));
       renderRunsList();
-      refreshActiveView().catch(console.error);
+      refreshActiveView(false).catch(console.error);
     });
 
     $("btn-select-none").addEventListener("click", () => {
       state.selectedRunIds.clear();
       renderRunsList();
-      refreshActiveView().catch(console.error);
+      refreshActiveView(false).catch(console.error);
     });
 
     document.querySelectorAll("#xaxis-group .seg").forEach((btn) => {
@@ -850,7 +1137,7 @@
         btn.classList.add("active");
         state.xAxis = btn.dataset.xaxis;
         state.zoomRange = null;
-        refreshActiveView().catch(console.error);
+        refreshActiveView(true).catch(console.error);
       });
     });
 
@@ -869,17 +1156,17 @@
     $("ema-slider").addEventListener("input", (e) => {
       state.ema = parseFloat(e.target.value);
       $("ema-val").textContent = state.ema.toFixed(2);
-      if (state.metricsData) renderCharts();
+      if (state.metricsData) syncAllCharts(false);
     });
 
     $("chk-raw-shadow").addEventListener("change", (e) => {
       state.showRawShadow = e.target.checked;
-      if (state.metricsData) renderCharts();
+      if (state.metricsData) syncAllCharts(false);
     });
 
     $("metric-search").addEventListener("input", (e) => {
       state.metricFilter = e.target.value;
-      if (state.metricsData) renderCharts();
+      if (state.metricsData) syncAllCharts(false);
     });
 
     $("btn-reset-zoom").addEventListener("click", resetZoom);
@@ -901,7 +1188,7 @@
 
     $("btn-refresh").addEventListener("click", () => {
       loadHealth();
-      loadProjectsAndRuns(false).catch(console.error);
+      loadProjectsAndRuns(false, true).catch(console.error);
     });
 
     $("btn-sync-play").addEventListener("click", () => {
@@ -933,7 +1220,7 @@
       state.token = $("token-input").value.trim();
       localStorage.setItem("sb_token", state.token);
       $("token-modal").classList.add("hidden");
-      loadProjectsAndRuns(true).catch(console.error);
+      loadProjectsAndRuns(true, true).catch(console.error);
     });
 
     $("btn-close-edit").addEventListener("click", () => $("edit-run-modal").classList.add("hidden"));
@@ -957,7 +1244,8 @@
           }),
         });
         $("edit-run-modal").classList.add("hidden");
-        await loadProjectsAndRuns(false);
+        await loadProjectsAndRuns(false, false);
+        syncAllCharts(true);
       } catch (err) {
         alert(err.message);
       }
@@ -969,8 +1257,9 @@
       try {
         await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
         state.selectedRunIds.delete(id);
+        state.runSyncState.delete(id);
         $("edit-run-modal").classList.add("hidden");
-        await loadProjectsAndRuns(false);
+        await loadProjectsAndRuns(false, false);
       } catch (err) {
         alert(err.message);
       }
@@ -991,6 +1280,6 @@
   applyTheme(state.theme);
   bindEvents();
   loadHealth();
-  loadProjectsAndRuns(true).catch(console.error);
+  loadProjectsAndRuns(true, true).catch(console.error);
   scheduleRefresh();
 })();
