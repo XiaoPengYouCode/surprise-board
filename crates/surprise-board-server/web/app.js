@@ -4,11 +4,25 @@
   const PALETTE = [
     "#2563eb", "#0d9488", "#d97706", "#e11d48", "#7c3aed",
     "#059669", "#ea580c", "#0284c7", "#db2777", "#4f46e5",
+    "#64748b",
   ];
   const MAX_POINTS = 1000;
   const DELTA_CAP = 1200;
   const REFRESH_MS = 5000;
-  const CHART_H = 230;
+  const CHART_H = 185;
+
+  function loadSavedColors() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("sb_run_colors") || "{}");
+      return new Map(Object.entries(parsed));
+    } catch {
+      return new Map();
+    }
+  }
+
+  function saveColors(map) {
+    localStorage.setItem("sb_run_colors", JSON.stringify(Object.fromEntries(map)));
+  }
 
   const state = {
     token: localStorage.getItem("sb_token") || "",
@@ -16,7 +30,8 @@
     currentProject: "",
     runs: [],
     selectedRunIds: new Set(),
-    runColorMap: new Map(),
+    runColorMap: loadSavedColors(),
+    colorCursor: 0,
     xAxis: "step",
     metricFilter: "",
     collapsedSections: new Set(),
@@ -29,6 +44,7 @@
     modalChart: null,
     modalMetricKey: null,
     drawerRunId: null,
+    colorPopoverRunId: null,
     zoomRange: null,
     pointer: { x: 0, y: 0 },
   };
@@ -66,9 +82,18 @@
 
   function getRunColor(runId) {
     if (!state.runColorMap.has(runId)) {
-      state.runColorMap.set(runId, PALETTE[state.runColorMap.size % PALETTE.length]);
+      const color = PALETTE[state.colorCursor % PALETTE.length];
+      state.colorCursor += 1;
+      state.runColorMap.set(runId, color);
     }
     return state.runColorMap.get(runId);
+  }
+
+  function setRunColor(runId, color) {
+    state.runColorMap.set(runId, color);
+    saveColors(state.runColorMap);
+    renderRunsList();
+    if (state.metricsData) syncAllCharts(false);
   }
 
   function formatDuration(sec) {
@@ -146,7 +171,7 @@
       seriesCfg.push({
         label,
         stroke: color,
-        width: 1.75,
+        width: 1.7,
         spanGaps: true,
         points: { show: xs.length <= 2, size: 5 },
       });
@@ -199,6 +224,56 @@
     $("tooltip").classList.add("hidden");
   }
 
+  function openColorPopover(runId, anchorEl) {
+    const pop = $("color-popover");
+    if (state.colorPopoverRunId === runId && !pop.classList.contains("hidden")) {
+      closeColorPopover();
+      return;
+    }
+    state.colorPopoverRunId = runId;
+    const current = getRunColor(runId);
+
+    pop.innerHTML = "";
+    for (const c of PALETTE) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "color-opt" + (c.toLowerCase() === current.toLowerCase() ? " active" : "");
+      btn.style.background = c;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setRunColor(runId, c);
+        closeColorPopover();
+      });
+      pop.appendChild(btn);
+    }
+
+    const wrap = document.createElement("label");
+    wrap.className = "color-custom-wrap";
+    wrap.title = "Custom color";
+    const inp = document.createElement("input");
+    inp.type = "color";
+    inp.value = current;
+    inp.addEventListener("input", (e) => {
+      setRunColor(runId, e.target.value);
+    });
+    inp.addEventListener("change", closeColorPopover);
+    wrap.appendChild(inp);
+    pop.appendChild(wrap);
+
+    pop.classList.remove("hidden");
+    const rect = anchorEl.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const left = Math.min(rect.right + 8, window.innerWidth - popRect.width - 12);
+    const top = Math.min(rect.top - 6, window.innerHeight - popRect.height - 12);
+    pop.style.left = `${Math.max(8, left)}px`;
+    pop.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function closeColorPopover() {
+    $("color-popover").classList.add("hidden");
+    state.colorPopoverRunId = null;
+  }
+
   function updateCardLatest(slot) {
     if (!slot.valEl) return;
     if (slot.meta.length === 1) {
@@ -215,7 +290,7 @@
     const axisColor = cs.getPropertyValue("--axis").trim();
 
     return {
-      width: Math.max(200, Math.floor(width)),
+      width: Math.max(160, Math.floor(width)),
       height,
       series: seriesCfg,
       scales: {
@@ -245,30 +320,28 @@
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
           ticks: { show: false },
-          font: "11px ui-monospace, Menlo, monospace",
+          font: "10.5px ui-monospace, Menlo, monospace",
           values: (_, ticks) => ticks.map(formatAxisX),
-          size: 28,
+          size: 24,
         },
         {
           stroke: axisColor,
           grid: { stroke: gridColor, width: 1 },
           ticks: { show: false },
-          font: "11px ui-monospace, Menlo, monospace",
+          font: "10.5px ui-monospace, Menlo, monospace",
           values: (_, ticks) => ticks.map(formatNum),
-          size: 56,
+          size: 50,
         },
       ],
       cursor: {
         sync: isModal ? undefined : { key: state.syncGroup.key },
         drag: { x: true, y: false },
-        points: { size: 6, width: 1.5 },
+        points: { size: 5.5, width: 1.5 },
       },
       hooks: {
         setCursor: [
           (u) => {
-            if (slotRef.hovered) {
-              showTooltip(slotRef, u.cursor.idx);
-            }
+            if (slotRef.hovered) showTooltip(slotRef, u.cursor.idx);
           },
         ],
         setSelect: [
@@ -359,7 +432,7 @@
       slot.plot.destroy();
       slot.plot = null;
     }
-    const width = slot.host.clientWidth || 420;
+    const width = slot.host.clientWidth || 260;
     const opts = makeChartOptions(width, CHART_H, seriesCfg, slot, false);
     slot.plot = new uPlot(opts, data, slot.host);
     slot.seriesSig = sig;
@@ -434,29 +507,35 @@
 
       const head = document.createElement("div");
       head.className = "section-head";
-      head.innerHTML = `<span class="section-chevron">▼</span><h2 class="section-title">${escapeHtml(grpName)}</h2>`;
+      head.innerHTML = `<span class="section-chevron"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span><h2 class="section-title">${escapeHtml(grpName)}</h2>`;
       head.addEventListener("click", () => {
         if (state.collapsedSections.has(grpName)) {
           state.collapsedSections.delete(grpName);
           sec.classList.remove("collapsed");
-          requestAnimationFrame(() => {
+          setTimeout(() => {
             for (const k of keys) {
               const s = state.chartSlots.get(k);
               if (s && s.visible && s.dirty) mountOrUpdateSlot(s, false);
             }
             resizeAllCharts();
-          });
+          }, 220);
         } else {
           state.collapsedSections.add(grpName);
           sec.classList.add("collapsed");
         }
       });
 
+      const bodyWrap = document.createElement("div");
+      bodyWrap.className = "section-body";
+      const bodyInner = document.createElement("div");
+      bodyInner.className = "section-body-inner";
       const grid = document.createElement("div");
       grid.className = "grid";
 
+      bodyInner.appendChild(grid);
+      bodyWrap.appendChild(bodyInner);
       sec.appendChild(head);
-      sec.appendChild(grid);
+      sec.appendChild(bodyWrap);
       container.appendChild(sec);
 
       for (const metricKey of keys) {
@@ -493,13 +572,8 @@
           meta: [],
           data: [[]],
         };
-        host.addEventListener("mouseenter", () => {
-          slot.hovered = true;
-        });
-        host.addEventListener("mouseleave", () => {
-          slot.hovered = false;
-          hideTooltip();
-        });
+        host.addEventListener("mouseenter", () => { slot.hovered = true; });
+        host.addEventListener("mouseleave", () => { slot.hovered = false; hideTooltip(); });
 
         state.chartSlots.set(metricKey, slot);
         obs.observe(card);
@@ -550,15 +624,7 @@
 
   function updateModalChart() {
     if (!state.modalChart || !state.modalMetricKey || !state.metricsData) return;
-    const selected = Array.from(state.selectedRunIds);
-    const seriesByRun = state.metricsData.series[state.modalMetricKey] || {};
-    const { xs, aligned } = alignSeries(selected, seriesByRun);
-    const { data, meta } = buildUPlotData(xs, aligned);
-    state.modalChart.ref.data = data;
-    state.modalChart.ref.meta = meta;
-    if (data.length === state.modalChart.plot.series.length) {
-      state.modalChart.plot.setData(data, true);
-    }
+    openChartModal(state.modalMetricKey);
   }
 
   function closeChartModal() {
@@ -614,7 +680,7 @@
       const wallStr = formatDuration(run.last_wall_s);
 
       row.innerHTML = `
-        <span class="run-swatch" style="background:${color}"></span>
+        <button type="button" class="run-swatch" style="background:${color}" title="Change color"></button>
         <div class="run-info">
           <div class="run-name-line">
             <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>
@@ -622,10 +688,15 @@
           </div>
           <div class="run-sub">${stepStr} · ${wallStr}</div>
         </div>
-        <button class="run-more" title="Details">⋯</button>`;
+        <button type="button" class="run-more" title="Details">⋯</button>`;
+
+      row.querySelector(".run-swatch").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openColorPopover(run.run_id, e.currentTarget);
+      });
 
       row.addEventListener("click", (e) => {
-        if (e.target.closest(".run-more")) return;
+        if (e.target.closest(".run-more") || e.target.closest(".run-swatch")) return;
         if (state.selectedRunIds.has(run.run_id)) {
           state.selectedRunIds.delete(run.run_id);
         } else {
@@ -854,6 +925,12 @@
       state.pointer.y = e.clientY;
     });
 
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#color-popover") && !e.target.closest(".run-swatch")) {
+        closeColorPopover();
+      }
+    });
+
     $("btn-theme").addEventListener("click", () => {
       applyTheme(state.theme === "dark" ? "light" : "dark");
     });
@@ -917,6 +994,7 @@
     window.addEventListener("resize", resizeAllCharts);
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        closeColorPopover();
         closeChartModal();
         closeRunDrawer();
         $("token-modal").classList.add("hidden");
