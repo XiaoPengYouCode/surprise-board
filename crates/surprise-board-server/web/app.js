@@ -55,7 +55,7 @@
     modalChart: null,
     modalMetricKey: null,
     drawerRunId: null,
-    colorPopoverRunId: null,
+    menuRunId: null,
     hoveredRunId: null,
     pinnedRunId: null,
     zoomRange: null,
@@ -318,12 +318,7 @@
       const isSelected = state.selectedRunIds.has(id);
       row.classList.toggle("dimmed", Boolean(activeId && isSelected && id !== activeId));
       row.classList.toggle("focused", Boolean(activeId && id === activeId));
-      const pinBtn = row.querySelector(".run-focus");
-      if (pinBtn) {
-        const isPinned = state.pinnedRunId === id;
-        pinBtn.classList.toggle("pinned", isPinned);
-        pinBtn.style.color = isPinned ? getRunColor(id) : "";
-      }
+      row.classList.toggle("pinned", Boolean(state.pinnedRunId === id && isSelected));
     });
   }
 
@@ -364,27 +359,92 @@
     $("tooltip").classList.add("hidden");
   }
 
-  function openColorPopover(runId, anchorEl) {
-    const pop = $("color-popover");
-    if (state.colorPopoverRunId === runId && !pop.classList.contains("hidden")) {
-      closeColorPopover();
+  async function deleteRunById(id) {
+    if (!id || !confirm("Delete this run and all its metrics?")) return;
+    try {
+      await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
+      state.selectedRunIds.delete(id);
+      state.runSyncState.delete(id);
+      if (state.pinnedRunId === id) state.pinnedRunId = null;
+      if (state.hoveredRunId === id) state.hoveredRunId = null;
+      if (state.drawerRunId === id) closeRunDrawer();
+      closeRunMenu();
+      await loadAll(false, false);
+    } catch (err) {
+      if (err.message !== "Unauthorized") alert(err.message);
+    }
+  }
+
+  function openRunMenu(run, anchorEl) {
+    const menu = $("run-menu");
+    if (state.menuRunId === run.run_id && !menu.classList.contains("hidden")) {
+      closeRunMenu();
       return;
     }
-    state.colorPopoverRunId = runId;
-    const current = getRunColor(runId);
+    state.menuRunId = run.run_id;
+    const isSelected = state.selectedRunIds.has(run.run_id);
+    const isPinned = state.pinnedRunId === run.run_id;
+    const canSpotlight = isSelected && state.selectedRunIds.size >= 2;
+    const currentColor = getRunColor(run.run_id);
 
-    pop.innerHTML = "";
+    menu.innerHTML = "";
+
+    const spotBtn = document.createElement("button");
+    spotBtn.type = "button";
+    spotBtn.className = "menu-item";
+    spotBtn.disabled = !canSpotlight;
+    spotBtn.innerHTML = `
+      <span class="menu-item-left">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+        <span>${isPinned ? "Clear spotlight" : "Spotlight"}</span>
+      </span>
+      ${isPinned ? `<span class="menu-check">✓</span>` : ""}`;
+    spotBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.pinnedRunId = isPinned ? null : run.run_id;
+      applySpotlight();
+      closeRunMenu();
+    });
+    menu.appendChild(spotBtn);
+
+    const detailsBtn = document.createElement("button");
+    detailsBtn.type = "button";
+    detailsBtn.className = "menu-item";
+    detailsBtn.innerHTML = `
+      <span class="menu-item-left">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        <span>Details</span>
+      </span>`;
+    detailsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeRunMenu();
+      openRunDrawer(run);
+    });
+    menu.appendChild(detailsBtn);
+
+    const sep1 = document.createElement("div");
+    sep1.className = "menu-sep";
+    menu.appendChild(sep1);
+
+    const colorsBlock = document.createElement("div");
+    colorsBlock.className = "menu-colors-block";
+    const cLabel = document.createElement("div");
+    cLabel.className = "menu-colors-label";
+    cLabel.textContent = "Color";
+    const cGrid = document.createElement("div");
+    cGrid.className = "menu-colors-grid";
+
     for (const c of PALETTE) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "color-opt" + (c.toLowerCase() === current.toLowerCase() ? " active" : "");
+      btn.className = "color-opt" + (c.toLowerCase() === currentColor.toLowerCase() ? " active" : "");
       btn.style.background = c;
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        setRunColor(runId, c);
-        closeColorPopover();
+        setRunColor(run.run_id, c);
+        closeRunMenu();
       });
-      pop.appendChild(btn);
+      cGrid.appendChild(btn);
     }
 
     const wrap = document.createElement("label");
@@ -392,24 +452,53 @@
     wrap.title = "Custom color";
     const inp = document.createElement("input");
     inp.type = "color";
-    inp.value = current;
-    inp.addEventListener("input", (e) => setRunColor(runId, e.target.value));
-    inp.addEventListener("change", closeColorPopover);
+    inp.value = currentColor;
+    inp.addEventListener("input", (e) => setRunColor(run.run_id, e.target.value));
+    inp.addEventListener("change", closeRunMenu);
     wrap.appendChild(inp);
-    pop.appendChild(wrap);
+    cGrid.appendChild(wrap);
 
-    pop.classList.remove("hidden");
+    colorsBlock.appendChild(cLabel);
+    colorsBlock.appendChild(cGrid);
+    menu.appendChild(colorsBlock);
+
+    const sep2 = document.createElement("div");
+    sep2.className = "menu-sep";
+    menu.appendChild(sep2);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "menu-item danger";
+    delBtn.innerHTML = `
+      <span class="menu-item-left">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        <span>Delete</span>
+      </span>`;
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteRunById(run.run_id);
+    });
+    menu.appendChild(delBtn);
+
+    menu.classList.remove("hidden");
     const rect = anchorEl.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const left = Math.min(rect.right + 8, window.innerWidth - popRect.width - 12);
-    const top = Math.min(rect.top - 6, window.innerHeight - popRect.height - 12);
-    pop.style.left = `${Math.max(8, left)}px`;
-    pop.style.top = `${Math.max(8, top)}px`;
+    const mRect = menu.getBoundingClientRect();
+    const left = Math.min(rect.right + 8, window.innerWidth - mRect.width - 12);
+    const top = Math.min(rect.top - 4, window.innerHeight - mRect.height - 12);
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+
+    document.querySelectorAll("#runs-list .run-row").forEach((r) => {
+      r.classList.toggle("menu-open", r.dataset.runId === run.run_id);
+    });
   }
 
-  function closeColorPopover() {
-    $("color-popover").classList.add("hidden");
-    state.colorPopoverRunId = null;
+  function closeRunMenu() {
+    $("run-menu").classList.add("hidden");
+    state.menuRunId = null;
+    document.querySelectorAll("#runs-list .run-row.menu-open").forEach((r) => {
+      r.classList.remove("menu-open");
+    });
   }
 
   function updateCardLatest(slot) {
@@ -812,23 +901,22 @@
     for (const run of state.runs) {
       const selected = state.selectedRunIds.has(run.run_id);
       const color = getRunColor(run.run_id);
-      const isPinned = state.pinnedRunId === run.run_id;
+      const isPinned = state.pinnedRunId === run.run_id && selected;
       const row = document.createElement("div");
       row.dataset.runId = run.run_id;
       row.className = "run-row"
         + (selected ? " selected" : "")
+        + (isPinned ? " pinned" : "")
+        + (state.menuRunId === run.run_id ? " menu-open" : "")
         + (activeId && selected && run.run_id !== activeId ? " dimmed" : "")
         + (activeId && run.run_id === activeId ? " focused" : "");
 
       const live = run.state === "running" ? `<span class="live-dot" title="Running"></span>` : "";
       const stepStr = run.last_step != null ? `step ${run.last_step}` : "starting";
       const wallStr = formatDuration(run.last_wall_s);
-      const focusBtn = selected
-        ? `<button type="button" class="run-focus${isPinned ? " pinned" : ""}" style="${isPinned ? `color:${color}` : ""}" title="Spotlight run"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></button>`
-        : "";
 
       row.innerHTML = `
-        <button type="button" class="run-swatch" style="background:${color}" title="Change color"></button>
+        <span class="run-swatch" style="background:${color};color:${color}"></span>
         <div class="run-info">
           <div class="run-name-line">
             <span class="run-name" title="${escapeHtml(run.name)}">${escapeHtml(run.name)}</span>
@@ -836,10 +924,7 @@
           </div>
           <div class="run-sub">${stepStr} · ${wallStr}</div>
         </div>
-        <div class="run-actions">
-          ${focusBtn}
-          <button type="button" class="run-more" title="Details">⋯</button>
-        </div>`;
+        <button type="button" class="run-menu-btn" aria-label="Run actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></button>`;
 
       row.addEventListener("mouseenter", () => {
         if (!state.selectedRunIds.has(run.run_id)) return;
@@ -853,22 +938,13 @@
         }
       });
 
-      const pinEl = row.querySelector(".run-focus");
-      if (pinEl) {
-        pinEl.addEventListener("click", (e) => {
-          e.stopPropagation();
-          state.pinnedRunId = state.pinnedRunId === run.run_id ? null : run.run_id;
-          applySpotlight();
-        });
-      }
-
-      row.querySelector(".run-swatch").addEventListener("click", (e) => {
+      row.querySelector(".run-menu-btn").addEventListener("click", (e) => {
         e.stopPropagation();
-        openColorPopover(run.run_id, e.currentTarget);
+        openRunMenu(run, e.currentTarget);
       });
 
       row.addEventListener("click", (e) => {
-        if (e.target.closest(".run-more") || e.target.closest(".run-swatch") || e.target.closest(".run-focus")) return;
+        if (e.target.closest(".run-menu-btn")) return;
         if (state.selectedRunIds.has(run.run_id)) {
           state.selectedRunIds.delete(run.run_id);
           if (state.pinnedRunId === run.run_id) state.pinnedRunId = null;
@@ -878,11 +954,6 @@
         }
         renderRunsList();
         syncChartsData(false).catch(console.error);
-      });
-
-      row.querySelector(".run-more").addEventListener("click", (e) => {
-        e.stopPropagation();
-        openRunDrawer(run);
       });
 
       list.appendChild(row);
@@ -1104,8 +1175,8 @@
     });
 
     document.addEventListener("click", (e) => {
-      if (!e.target.closest("#color-popover") && !e.target.closest(".run-swatch")) {
-        closeColorPopover();
+      if (!e.target.closest("#run-menu") && !e.target.closest(".run-menu-btn")) {
+        closeRunMenu();
       }
     });
 
@@ -1165,18 +1236,8 @@
       if (e.target === $("run-drawer")) closeRunDrawer();
     });
 
-    $("btn-delete-run").addEventListener("click", async () => {
-      const id = state.drawerRunId;
-      if (!id || !confirm("Delete this run and all its metrics?")) return;
-      try {
-        await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
-        state.selectedRunIds.delete(id);
-        state.runSyncState.delete(id);
-        closeRunDrawer();
-        await loadAll(false, false);
-      } catch (err) {
-        if (err.message !== "Unauthorized") alert(err.message);
-      }
+    $("btn-delete-run").addEventListener("click", () => {
+      deleteRunById(state.drawerRunId);
     });
 
     window.addEventListener("resize", resizeAllCharts);
@@ -1189,7 +1250,7 @@
           state.pinnedRunId = null;
           applySpotlight();
         }
-        closeColorPopover();
+        closeRunMenu();
         closeSettings();
         closeChartModal();
         closeRunDrawer();
