@@ -480,11 +480,18 @@
     }
     menu.style.left = `${Math.max(8, left)}px`;
     menu.style.top = `${Math.max(8, top)}px`;
+
+    document.querySelectorAll("#runs-list .run-row").forEach((r) => {
+      r.classList.toggle("color-open", r.dataset.runId === run.run_id);
+    });
   }
 
   function closeColorMenu() {
     $("color-menu").classList.add("hidden");
     state.colorMenuRunId = null;
+    document.querySelectorAll("#runs-list .run-row.color-open").forEach((r) => {
+      r.classList.remove("color-open");
+    });
   }
 
   function openRunMenu(run, anchorEl) {
@@ -1033,6 +1040,7 @@
       + (isRunning ? " running" : "")
       + (isPinned ? " pinned" : "")
       + (state.menuRunId === run.run_id ? " menu-open" : "")
+      + (state.colorMenuRunId === run.run_id ? " color-open" : "")
       + (activeId && selected && run.run_id !== activeId ? " dimmed" : "")
       + (activeId && run.run_id === activeId ? " focused" : "");
 

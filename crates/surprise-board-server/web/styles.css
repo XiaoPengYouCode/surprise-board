@@ -3,9 +3,8 @@
   --surface: #ffffff;
   --surface-translucent: rgba(255, 255, 255, 0.82);
   --surface-subtle: rgba(0, 0, 0, 0.042);
-  --surface-hover: rgba(0, 0, 0, 0.055);
-  --surface-selected: rgba(0, 0, 0, 0.052);
-  --surface-selected-border: rgba(0, 0, 0, 0.06);
+  --surface-hover: rgba(0, 0, 0, 0.045);
+  --surface-selected: rgba(0, 0, 0, 0.07);
   --surface-nav: #f4f4f7;
   --seg-track: rgba(0, 0, 0, 0.055);
   --seg-active: #ffffff;
@@ -35,9 +34,8 @@
   --surface: #141417;
   --surface-translucent: rgba(20, 20, 23, 0.80);
   --surface-subtle: rgba(255, 255, 255, 0.06);
-  --surface-hover: rgba(255, 255, 255, 0.085);
-  --surface-selected: rgba(255, 255, 255, 0.095);
-  --surface-selected-border: rgba(255, 255, 255, 0.11);
+  --surface-hover: rgba(255, 255, 255, 0.065);
+  --surface-selected: rgba(255, 255, 255, 0.11);
   --surface-nav: #111114;
   --seg-track: rgba(255, 255, 255, 0.07);
   --seg-active: #2e2e36;
@@ -284,19 +282,19 @@ button:focus:not(:focus-visible) { outline: none; }
   gap: 6px;
   padding: 7px 8px;
   border-radius: 7px;
-  border: 1px solid transparent;
+  border: none;
+  background: transparent;
   cursor: pointer;
   flex-shrink: 0;
   -webkit-user-select: none;
   user-select: none;
-  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.15s ease;
+  transition: background 0.14s ease, opacity 0.15s ease;
 }
-.run-row.selected {
-  background: var(--surface-selected);
-  border-color: var(--surface-selected-border);
-}
-.run-row:hover,
-.run-row.menu-open { background: var(--surface-hover); }
+.run-row:hover { background: var(--surface-hover); }
+.run-row:active,
+.run-row.menu-open,
+.run-row.color-open,
+.run-row.pinned { background: var(--surface-selected); }
 .run-row.dimmed { opacity: 0.38; }
 .run-row.focused { opacity: 1; }
 
