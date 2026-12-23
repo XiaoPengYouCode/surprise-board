@@ -24,6 +24,9 @@ struct Args {
 
     #[arg(long, env = "SURPRISE_BOARD_READ_TOKEN")]
     read_token: Option<String>,
+
+    #[arg(long, env = "SURPRISE_BOARD_STALE_TIMEOUT_SECS", default_value_t = 180)]
+    stale_timeout_secs: i64,
 }
 
 fn default_xdg_data_dir() -> PathBuf {
@@ -67,6 +70,44 @@ async fn main() -> Result<()> {
         write_token,
         read_token,
     })?;
+    if args.stale_timeout_secs > 0 {
+        let storage = state.storage.clone();
+        let timeout = args.stale_timeout_secs;
+        if let Ok(reaped) = storage.mark_stale_runs(timeout)
+            && reaped > 0
+        {
+            tracing::info!(
+                reaped,
+                timeout_secs = timeout,
+                "marked stale runs as killed on startup"
+            );
+        }
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let st = storage.clone();
+                match tokio::task::spawn_blocking(move || st.mark_stale_runs(timeout)).await {
+                    Ok(Ok(reaped)) if reaped > 0 => {
+                        tracing::info!(
+                            reaped,
+                            timeout_secs = timeout,
+                            "marked stale runs as killed"
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        tracing::warn!(%err, "failed to sweep stale runs");
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "stale-run reaper task join error");
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
     let router = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(args.bind)

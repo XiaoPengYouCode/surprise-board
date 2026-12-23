@@ -9,6 +9,8 @@
   const MAX_POINTS = 1000;
   const DELTA_CAP = 1200;
   const CHART_H = 185;
+  const REFRESH_COOLDOWN_MS = 3000;
+  const VISIBILITY_REFRESH_MIN_MS = 10000;
   const PANE_TITLES = {
     appearance: "Appearance",
     charts: "Charts",
@@ -47,6 +49,11 @@
       return raw === null ? 5000 : parseInt(raw, 10);
     })(),
     refreshTimer: null,
+    refreshInFlight: false,
+    lastRefreshAt: 0,
+    lastManualRefreshAt: 0,
+    cooldownTimer: null,
+    toastTimer: null,
     metricFilter: "",
     collapsedSections: new Set(),
     metricsData: null,
@@ -122,19 +129,84 @@
     requestAnimationFrame(resizeAllCharts);
   }
 
-  function applyRefreshMs(ms) {
-    state.refreshMs = ms;
-    localStorage.setItem("sb_refresh_ms", String(ms));
+  function resetRefreshTimer() {
     if (state.refreshTimer) {
       clearInterval(state.refreshTimer);
       state.refreshTimer = null;
     }
-    if (ms > 0) {
+    if (state.refreshMs > 0) {
       state.refreshTimer = setInterval(() => {
-        if (!document.hidden) loadAll(false, false).catch(() => {});
-      }, ms);
+        if (!document.hidden) triggerRefresh(false);
+      }, state.refreshMs);
     }
+  }
+
+  function applyRefreshMs(ms) {
+    state.refreshMs = ms;
+    localStorage.setItem("sb_refresh_ms", String(ms));
+    resetRefreshTimer();
     syncSettingsControls();
+  }
+
+  function showToast(message, variant = "info", durationMs = 1850) {
+    const el = $("toast");
+    if (!el) return;
+    el.className = "toast" + (variant === "warn" ? " warn" : "");
+    el.innerHTML = `<span class="toast-dot"></span><span>${escapeHtml(message)}</span>`;
+    void el.offsetWidth;
+    el.classList.add("show");
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      el.classList.remove("show");
+      state.toastTimer = null;
+    }, durationMs);
+  }
+
+  async function triggerRefresh(manual = false) {
+    const btn = $("btn-refresh");
+    const now = Date.now();
+    if (manual && state.lastManualRefreshAt > 0) {
+      const elapsed = now - state.lastManualRefreshAt;
+      if (elapsed < REFRESH_COOLDOWN_MS) {
+        const rem = Math.max(1, Math.ceil((REFRESH_COOLDOWN_MS - elapsed) / 1000));
+        if (btn) {
+          btn.classList.remove("shake");
+          void btn.offsetWidth;
+          btn.classList.add("shake");
+        }
+        showToast(`Just refreshed · wait ${rem}s`, "warn", 1500);
+        return;
+      }
+    }
+    if (state.refreshInFlight) {
+      if (manual) showToast("Refreshing…", "info", 1200);
+      return;
+    }
+    state.refreshInFlight = true;
+    if (manual) {
+      state.lastManualRefreshAt = now;
+      if (btn) {
+        btn.classList.add("spinning", "cooldown");
+        if (state.cooldownTimer) clearTimeout(state.cooldownTimer);
+        state.cooldownTimer = setTimeout(() => {
+          btn.classList.remove("cooldown");
+          state.cooldownTimer = null;
+        }, REFRESH_COOLDOWN_MS);
+      }
+    }
+    try {
+      await loadAll(false, false);
+      state.lastRefreshAt = Date.now();
+      resetRefreshTimer();
+      if (manual) showToast("Up to date", "info", 1400);
+    } catch (err) {
+      if (manual && err && err.message !== "Unauthorized") {
+        showToast(`Refresh failed: ${err.message}`, "warn", 2200);
+      }
+    } finally {
+      state.refreshInFlight = false;
+      if (btn) btn.classList.remove("spinning");
+    }
   }
 
   function syncSettingsControls() {
@@ -362,6 +434,7 @@
     const activeId = activeSpotlightRunId();
     for (const slot of state.chartSlots.values()) {
       if (slot.plot) applySpotlightToPlot(slot.plot, slot.meta, activeId);
+      updateCardLatest(slot);
     }
     if (state.modalChart) {
       applySpotlightToPlot(state.modalChart.plot, state.modalChart.ref.meta, activeId);
@@ -410,6 +483,22 @@
 
   function hideTooltip() {
     $("tooltip").classList.add("hidden");
+  }
+
+  async function stopRunById(id) {
+    if (!id) return;
+    try {
+      await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}/heartbeat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state: "killed" }),
+      });
+      closeRunMenu();
+      await loadAll(false, false);
+      showToast("Marked as stopped", "info", 1600);
+    } catch (err) {
+      if (err.message !== "Unauthorized") alert(err.message);
+    }
   }
 
   async function deleteRunById(id) {
@@ -615,6 +704,22 @@
     sep2.className = "menu-sep";
     menu.appendChild(sep2);
 
+    if (run.state === "running") {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "menu-item";
+      stopBtn.innerHTML = `
+        <span class="menu-item-left">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1" fill="currentColor"/></svg>
+          <span>Mark as stopped</span>
+        </span>`;
+      stopBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        stopRunById(run.run_id);
+      });
+      menu.appendChild(stopBtn);
+    }
+
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "menu-item danger";
@@ -662,12 +767,29 @@
 
   function updateCardLatest(slot) {
     if (!slot.valEl) return;
+    if (!slot.meta.length) {
+      slot.valEl.textContent = "";
+      return;
+    }
     if (slot.meta.length === 1) {
       const latest = lastValid(slot.data[slot.meta[0].seriesIdx] || []);
       slot.valEl.textContent = formatNum(latest);
-    } else {
-      slot.valEl.textContent = "";
+      return;
     }
+    const activeId = activeSpotlightRunId();
+    const pick =
+      (activeId && slot.meta.find((m) => m.runId === activeId)) ||
+      slot.meta.find((m) => {
+        const r = state.runs.find((run) => run.run_id === m.runId);
+        return r && r.state === "running";
+      }) ||
+      slot.meta[0];
+    const latest = lastValid(slot.data[pick.seriesIdx] || []);
+    if (latest === null) {
+      slot.valEl.textContent = "";
+      return;
+    }
+    slot.valEl.innerHTML = `<span class="card-val-dot" style="background:${pick.color}"></span><span>${escapeHtml(formatNum(latest))}</span>`;
   }
 
   function makeChartOptions(width, height, seriesCfg, slotRef, isModal = false) {
@@ -683,7 +805,7 @@
         x: {
           time: false,
           range: (_, min, max) => {
-            if (!isModal && state.zoomRange) return state.zoomRange;
+            if (state.zoomRange) return state.zoomRange;
             if (min === max) return [min - 1, max + 1];
             return [min, max];
           },
@@ -734,16 +856,11 @@
         ],
         setSelect: [
           (u) => {
-            if (isModal) return;
             if (u.select.width > 2) {
               const minX = u.posToVal(u.select.left, "x");
               const maxX = u.posToVal(u.select.left + u.select.width, "x");
-              state.zoomRange = [minX, maxX];
-              $("btn-reset-zoom").classList.remove("hidden");
               u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
-              for (const entry of state.chartSlots.values()) {
-                if (entry.plot) entry.plot.setScale("x", { min: minX, max: maxX });
-              }
+              applyZoomRange(minX, maxX);
             }
           },
         ],
@@ -824,6 +941,7 @@
     const width = slot.host.clientWidth || 260;
     const opts = makeChartOptions(width, CHART_H, seriesCfg, slot, false);
     slot.plot = new uPlot(opts, data, slot.host);
+    attachTouchZoom(slot.plot, false);
     slot.seriesSig = sig;
     applySpotlightToPlot(slot.plot, slot.meta, activeSpotlightRunId());
     slot.dirty = false;
@@ -1000,11 +1118,182 @@
     }
   }
 
+  function applyZoomRange(minX, maxX) {
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || maxX <= minX) return;
+    state.zoomRange = [minX, maxX];
+    $("btn-reset-zoom").classList.remove("hidden");
+    const modalReset = $("btn-modal-reset-zoom");
+    if (modalReset) modalReset.classList.remove("hidden");
+    for (const entry of state.chartSlots.values()) {
+      if (entry.plot) entry.plot.setScale("x", { min: minX, max: maxX });
+    }
+    if (state.modalChart && state.modalChart.plot) {
+      state.modalChart.plot.setScale("x", { min: minX, max: maxX });
+    }
+  }
+
+  function attachTouchZoom(u, isModal) {
+    const over = u.over;
+    if (!over) return;
+    let pinch = null;
+    let drag = null;
+    let lastTapAt = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    let selBox = null;
+    if (isModal) {
+      selBox = document.createElement("div");
+      selBox.className = "touch-select-box hidden";
+      over.appendChild(selBox);
+    }
+
+    const getDataBounds = () => {
+      const xs = u.data && u.data[0];
+      if (!xs || xs.length < 2) return null;
+      return [xs[0], xs[xs.length - 1]];
+    };
+
+    over.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) {
+        const bounds = getDataBounds();
+        if (!bounds) return;
+        e.preventDefault();
+        drag = null;
+        if (selBox) selBox.classList.add("hidden");
+        hideTooltip();
+        pinch = {
+          t0: e.touches[0].clientX,
+          t1: e.touches[1].clientX,
+          min0: u.scales.x.min,
+          max0: u.scales.x.max,
+          dataMin: bounds[0],
+          dataMax: bounds[1],
+          rect: over.getBoundingClientRect(),
+          lastRange: null,
+        };
+      } else if (e.touches.length === 1 && !pinch) {
+        drag = {
+          startX: e.touches[0].clientX,
+          startY: e.touches[0].clientY,
+          curX: e.touches[0].clientX,
+          curY: e.touches[0].clientY,
+          active: false,
+          rect: over.getBoundingClientRect(),
+        };
+      }
+    }, { passive: false });
+
+    over.addEventListener("touchmove", (e) => {
+      if (pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const dist0 = Math.max(24, Math.abs(pinch.t1 - pinch.t0));
+        const dist1 = Math.max(24, Math.abs(e.touches[1].clientX - e.touches[0].clientX));
+        const mid0 = (pinch.t0 + pinch.t1) * 0.5;
+        const mid1 = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+        const span0 = Math.max(1e-6, pinch.max0 - pinch.min0);
+        const fullSpan = Math.max(1e-6, pinch.dataMax - pinch.dataMin);
+        const nextSpan = Math.min(fullSpan, Math.max(fullSpan * 0.005, span0 * (dist0 / dist1)));
+        const frac0 = (mid0 - pinch.rect.left) / Math.max(1, pinch.rect.width);
+        const frac1 = (mid1 - pinch.rect.left) / Math.max(1, pinch.rect.width);
+        const anchorVal = pinch.min0 + frac0 * span0;
+        let nextMin = anchorVal - frac1 * nextSpan;
+        let nextMax = nextMin + nextSpan;
+        if (nextMin < pinch.dataMin) {
+          nextMin = pinch.dataMin;
+          nextMax = Math.min(pinch.dataMax, nextMin + nextSpan);
+        }
+        if (nextMax > pinch.dataMax) {
+          nextMax = pinch.dataMax;
+          nextMin = Math.max(pinch.dataMin, nextMax - nextSpan);
+        }
+        pinch.lastRange = [nextMin, nextMax];
+        u.setScale("x", { min: nextMin, max: nextMax });
+        return;
+      }
+      if (drag && e.touches.length === 1 && !pinch) {
+        drag.curX = e.touches[0].clientX;
+        drag.curY = e.touches[0].clientY;
+        if (!isModal) return;
+        const dx = drag.curX - drag.startX;
+        const dy = drag.curY - drag.startY;
+        if (!drag.active && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+          drag.active = true;
+          hideTooltip();
+        }
+        if (drag.active) {
+          e.preventDefault();
+          const left = Math.max(0, Math.min(drag.startX, drag.curX) - drag.rect.left);
+          const right = Math.min(drag.rect.width, Math.max(drag.startX, drag.curX) - drag.rect.left);
+          if (selBox) {
+            selBox.style.left = `${left}px`;
+            selBox.style.width = `${Math.max(0, right - left)}px`;
+            selBox.classList.remove("hidden");
+          }
+        }
+      }
+    }, { passive: false });
+
+    const endTouch = (e) => {
+      if (pinch && e.touches.length < 2) {
+        const range = pinch.lastRange;
+        const fullSpan = Math.max(1e-6, pinch.dataMax - pinch.dataMin);
+        pinch = null;
+        if (range) {
+          if (range[1] - range[0] >= fullSpan * 0.995) {
+            resetZoom();
+          } else {
+            applyZoomRange(range[0], range[1]);
+          }
+        }
+        return;
+      }
+      if (drag && e.touches.length === 0) {
+        const d = drag;
+        drag = null;
+        if (selBox) selBox.classList.add("hidden");
+        if (isModal && d.active) {
+          const left = Math.max(0, Math.min(d.startX, d.curX) - d.rect.left);
+          const right = Math.min(d.rect.width, Math.max(d.startX, d.curX) - d.rect.left);
+          if (right - left >= 14) {
+            const minX = u.posToVal(left, "x");
+            const maxX = u.posToVal(right, "x");
+            applyZoomRange(minX, maxX);
+          }
+          return;
+        }
+        const moved = Math.hypot(d.curX - d.startX, d.curY - d.startY);
+        if (moved < 18) {
+          const now = Date.now();
+          if (
+            state.zoomRange &&
+            now - lastTapAt < 300 &&
+            Math.hypot(d.startX - lastTapX, d.startY - lastTapY) < 28
+          ) {
+            lastTapAt = 0;
+            resetZoom();
+          } else {
+            lastTapAt = now;
+            lastTapX = d.startX;
+            lastTapY = d.startY;
+          }
+        }
+      }
+    };
+
+    over.addEventListener("touchend", endTouch, { passive: true });
+    over.addEventListener("touchcancel", endTouch, { passive: true });
+  }
+
   function resetZoom() {
     state.zoomRange = null;
     $("btn-reset-zoom").classList.add("hidden");
+    const modalReset = $("btn-modal-reset-zoom");
+    if (modalReset) modalReset.classList.add("hidden");
     for (const slot of state.chartSlots.values()) {
       if (slot.plot) slot.plot.setData(slot.data, true);
+    }
+    if (state.modalChart && state.modalChart.plot) {
+      state.modalChart.plot.setData(state.modalChart.ref.data, true);
     }
   }
 
@@ -1012,11 +1301,15 @@
     const modal = $("chart-modal");
     const body = $("modal-chart-body");
     $("modal-chart-title").textContent = metricKey;
+    const modalReset = $("btn-modal-reset-zoom");
+    if (modalReset) modalReset.classList.toggle("hidden", !state.zoomRange);
     body.innerHTML = "";
     modal.classList.remove("hidden");
     state.modalMetricKey = metricKey;
 
     const host = document.createElement("div");
+    host.className = "modal-chart-host";
+    host.addEventListener("dblclick", resetZoom);
     body.appendChild(host);
 
     const selected = Array.from(state.selectedRunIds);
@@ -1030,7 +1323,9 @@
     const pad = isMobileViewport() ? 28 : 40;
     const modalH = isMobileViewport() ? 270 : 460;
     const opts = makeChartOptions(body.clientWidth - pad || 320, modalH, seriesCfg, ref, true);
-    state.modalChart = { plot: new uPlot(opts, data, host), ref };
+    const plot = new uPlot(opts, data, host);
+    attachTouchZoom(plot, true);
+    state.modalChart = { plot, ref };
   }
 
   function updateModalChart() {
@@ -1349,6 +1644,7 @@
 
     renderRunsList();
     await syncChartsData(forceFull);
+    state.lastRefreshAt = Date.now();
   }
 
   function bindEvents() {
@@ -1430,6 +1726,17 @@
     });
 
     $("btn-reset-zoom").addEventListener("click", resetZoom);
+    $("btn-modal-reset-zoom").addEventListener("click", resetZoom);
+    $("btn-refresh").addEventListener("click", () => triggerRefresh(true));
+    document.addEventListener("visibilitychange", () => {
+      if (
+        !document.hidden &&
+        !state.refreshInFlight &&
+        Date.now() - state.lastRefreshAt >= VISIBILITY_REFRESH_MIN_MS
+      ) {
+        triggerRefresh(false);
+      }
+    });
     $("btn-close-modal").addEventListener("click", closeChartModal);
     $("chart-modal").addEventListener("click", (e) => {
       if (e.target === $("chart-modal")) closeChartModal();

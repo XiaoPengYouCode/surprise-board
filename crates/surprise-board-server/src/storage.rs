@@ -328,7 +328,11 @@ impl Storage {
             )?
         } else {
             conn.execute(
-                "UPDATE runs SET last_heartbeat_at = ?2 WHERE run_id = ?1",
+                "UPDATE runs
+                 SET last_heartbeat_at = ?2,
+                     state = CASE WHEN state = 'killed' THEN 'running' ELSE state END,
+                     updated_at = CASE WHEN state = 'killed' THEN ?2 ELSE updated_at END
+                 WHERE run_id = ?1",
                 params![run_id.as_str(), now],
             )?
         };
@@ -336,6 +340,22 @@ impl Storage {
             return Err(StorageError::RunNotFound(run_id.to_string()));
         }
         Ok(now)
+    }
+
+    pub fn mark_stale_runs(&self, timeout_secs: i64) -> Result<usize, StorageError> {
+        if timeout_secs <= 0 {
+            return Ok(0);
+        }
+        let now = Utc::now().timestamp();
+        let cutoff = now - timeout_secs;
+        let conn = self.writer.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let changed = conn.execute(
+            "UPDATE runs
+             SET state = 'killed', updated_at = ?2
+             WHERE state = 'running' AND last_heartbeat_at < ?1",
+            params![cutoff, now],
+        )?;
+        Ok(changed)
     }
 
     pub fn ingest_metrics(
@@ -395,7 +415,8 @@ impl Storage {
         tx.execute(
             "UPDATE runs
              SET last_step = ?2, last_wall_s = ?3, last_env_steps = ?4,
-                 summary_json = ?5, updated_at = ?6, last_heartbeat_at = ?6
+                 summary_json = ?5, updated_at = ?6, last_heartbeat_at = ?6,
+                 state = CASE WHEN state = 'killed' THEN 'running' ELSE state END
              WHERE run_id = ?1",
             params![
                 run_id.as_str(),
