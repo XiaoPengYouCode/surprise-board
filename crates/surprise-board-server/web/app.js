@@ -148,11 +148,18 @@
     syncSettingsControls();
   }
 
-  function showToast(message, variant = "info", durationMs = 1850) {
+  const TOAST_ICONS = {
+    info: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>`,
+    warn: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
+    error: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>`,
+  };
+
+  function showToast(message, variant = "info", durationMs = 2100) {
     const el = $("toast");
     if (!el) return;
-    el.className = "toast" + (variant === "warn" ? " warn" : "");
-    el.innerHTML = `<span class="toast-dot"></span><span>${escapeHtml(message)}</span>`;
+    const kind = variant === "warn" || variant === "error" ? variant : "info";
+    el.className = "toast" + (kind === "info" ? "" : ` ${kind}`);
+    el.innerHTML = `<span class="toast-icon">${TOAST_ICONS[kind]}</span><span>${escapeHtml(message)}</span>`;
     void el.offsetWidth;
     el.classList.add("show");
     if (state.toastTimer) clearTimeout(state.toastTimer);
