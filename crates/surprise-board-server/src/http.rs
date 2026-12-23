@@ -142,7 +142,8 @@ pub fn router(state: AppState) -> Router {
 
 fn check_write(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     let token = extract_bearer(headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()));
-    if state.auth.authorize_write(token) {
+    let proxy_user = headers.get("x-auth-user").and_then(|v| v.to_str().ok());
+    if state.auth.authorize_write_request(token, proxy_user) {
         Ok(())
     } else {
         Err(ApiError::unauthorized("valid write bearer token required"))
@@ -154,9 +155,14 @@ fn check_read(
     headers: &HeaderMap,
     query_token: Option<&str>,
 ) -> Result<(), ApiError> {
+    let has_auth_header = headers.contains_key(AUTHORIZATION);
     let header_token = extract_bearer(headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()));
     let candidate = header_token.or(query_token);
-    if state.auth.authorize_read(candidate) {
+    let proxy_user = headers.get("x-auth-user").and_then(|v| v.to_str().ok());
+    if state
+        .auth
+        .authorize_read_request(candidate, proxy_user, has_auth_header)
+    {
         Ok(())
     } else {
         Err(ApiError::unauthorized("valid read bearer token required"))

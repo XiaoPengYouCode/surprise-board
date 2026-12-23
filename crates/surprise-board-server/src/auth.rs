@@ -5,14 +5,20 @@ use surprise_board_protocol::ApiToken;
 pub struct AuthConfig {
     write_token: ApiToken,
     read_token: Option<ApiToken>,
+    trust_proxy_auth: bool,
 }
 
 impl AuthConfig {
     #[must_use]
-    pub const fn new(write_token: ApiToken, read_token: Option<ApiToken>) -> Self {
+    pub const fn new(
+        write_token: ApiToken,
+        read_token: Option<ApiToken>,
+        trust_proxy_auth: bool,
+    ) -> Self {
         Self {
             write_token,
             read_token,
+            trust_proxy_auth,
         }
     }
 
@@ -27,6 +33,12 @@ impl AuthConfig {
     }
 
     #[must_use]
+    pub fn authorize_write_request(&self, bearer: Option<&str>, proxy_user: Option<&str>) -> bool {
+        self.authorize_write(bearer)
+            || (self.trust_proxy_auth && proxy_user.is_some_and(|u| !u.trim().is_empty()))
+    }
+
+    #[must_use]
     pub fn authorize_read(&self, candidate: Option<&str>) -> bool {
         let Some(read_token) = &self.read_token else {
             return true;
@@ -35,6 +47,22 @@ impl AuthConfig {
             constant_time_eq(raw, read_token.expose())
                 || constant_time_eq(raw, self.write_token.expose())
         })
+    }
+
+    #[must_use]
+    pub fn authorize_read_request(
+        &self,
+        candidate: Option<&str>,
+        proxy_user: Option<&str>,
+        has_auth_header: bool,
+    ) -> bool {
+        if self.trust_proxy_auth && proxy_user.is_some_and(|u| !u.trim().is_empty()) {
+            return true;
+        }
+        if self.trust_proxy_auth && has_auth_header && self.read_token.is_none() {
+            return self.authorize_write(candidate);
+        }
+        self.authorize_read(candidate)
     }
 }
 

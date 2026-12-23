@@ -16,6 +16,7 @@ pub struct ServerConfig {
     pub data_dir: PathBuf,
     pub write_token: ApiToken,
     pub read_token: Option<ApiToken>,
+    pub trust_proxy_auth: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -35,7 +36,11 @@ impl AppState {
         let storage = Storage::open(&db_path)?;
         Ok(Self {
             storage: Arc::new(storage),
-            auth: Arc::new(AuthConfig::new(config.write_token, config.read_token)),
+            auth: Arc::new(AuthConfig::new(
+                config.write_token,
+                config.read_token,
+                config.trust_proxy_auth,
+            )),
             media_dir,
             started_at: Instant::now(),
         })

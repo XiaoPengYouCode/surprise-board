@@ -88,6 +88,16 @@
       headers: authHeaders(options.headers || {}),
     });
     if (res.status === 401) {
+      if (state.token) {
+        state.token = "";
+        localStorage.removeItem("sb_token");
+        return apiFetch(path, options);
+      }
+      const errBody = await res.json().catch(() => null);
+      if (errBody && typeof errBody.login_url === "string" && errBody.login_url) {
+        window.location.href = errBody.login_url;
+        throw new Error("Unauthorized");
+      }
       const entered = window.prompt("Enter SURPRISE_BOARD_TOKEN:");
       if (entered && entered.trim()) {
         state.token = entered.trim();

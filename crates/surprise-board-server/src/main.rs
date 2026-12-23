@@ -27,6 +27,9 @@ struct Args {
 
     #[arg(long, env = "SURPRISE_BOARD_STALE_TIMEOUT_SECS", default_value_t = 180)]
     stale_timeout_secs: i64,
+
+    #[arg(long, env = "SURPRISE_BOARD_TRUST_PROXY_AUTH", default_value_t = false)]
+    trust_proxy_auth: bool,
 }
 
 fn default_xdg_data_dir() -> PathBuf {
@@ -69,6 +72,7 @@ async fn main() -> Result<()> {
         data_dir: data_dir.clone(),
         write_token,
         read_token,
+        trust_proxy_auth: args.trust_proxy_auth,
     })?;
     if args.stale_timeout_secs > 0 {
         let storage = state.storage.clone();
