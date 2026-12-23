@@ -15,6 +15,22 @@
     sync: "Refresh",
   };
 
+  function loadIdSet(key) {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveRunVisibility() {
+    try {
+      localStorage.setItem("sb_hidden_runs", JSON.stringify(Array.from(state.hiddenRunIds)));
+      localStorage.setItem("sb_shown_runs", JSON.stringify(Array.from(state.shownRunIds)));
+    } catch {}
+  }
+
   const state = {
     token: localStorage.getItem("sb_token") || "",
     themePref: localStorage.getItem("sb_theme_pref") || "light",
@@ -22,6 +38,8 @@
     currentProject: "",
     runs: [],
     selectedRunIds: new Set(),
+    hiddenRunIds: loadIdSet("sb_hidden_runs"),
+    shownRunIds: loadIdSet("sb_shown_runs"),
     xAxis: localStorage.getItem("sb_xaxis") || "step",
     cols: parseInt(localStorage.getItem("sb_cols") || "4", 10) || 4,
     refreshMs: (() => {
@@ -400,10 +418,14 @@
       await apiFetch(`/api/v1/runs/${encodeURIComponent(id)}`, { method: "DELETE" });
       state.selectedRunIds.delete(id);
       state.runSyncState.delete(id);
+      state.hiddenRunIds.delete(id);
+      state.shownRunIds.delete(id);
+      saveRunVisibility();
       if (state.pinnedRunId === id) state.pinnedRunId = null;
       if (state.hoveredRunId === id) state.hoveredRunId = null;
       if (state.detailsRun && state.detailsRun.run_id === id) closeRunDetails();
       closeRunMenu();
+      syncAllCharts(false);
       await loadAll(false, false);
     } catch (err) {
       if (err.message !== "Unauthorized") alert(err.message);
@@ -414,15 +436,24 @@
   const CHECK_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`;
 
   function toggleRunSelection(runId) {
-    if (state.selectedRunIds.has(runId)) {
+    const wasSelected = state.selectedRunIds.has(runId);
+    if (wasSelected) {
       state.selectedRunIds.delete(runId);
+      state.hiddenRunIds.add(runId);
+      state.shownRunIds.delete(runId);
       if (state.pinnedRunId === runId) state.pinnedRunId = null;
       if (state.hoveredRunId === runId) state.hoveredRunId = null;
     } else {
       state.selectedRunIds.add(runId);
+      state.hiddenRunIds.delete(runId);
+      state.shownRunIds.add(runId);
     }
+    saveRunVisibility();
     renderRunsList();
-    syncChartsData(false).catch(console.error);
+    syncAllCharts(false);
+    if (!wasSelected) {
+      syncChartsData(false).catch(console.error);
+    }
   }
 
   function buildColorGrid(runId, onDone) {
@@ -809,12 +840,28 @@
     }
     if (!state.metricsData || !state.metricsData.keys.length) {
       teardownAllCharts();
-      container.innerHTML = `<div class="empty"><strong>Waiting for metrics</strong><p>Curves appear automatically once the first step is logged.</p></div>`;
+      const hasPending = selected.some((id) => !state.runSyncState.has(id));
+      container.innerHTML = hasPending
+        ? `<div class="empty"><strong>Loading metrics…</strong></div>`
+        : `<div class="empty"><strong>Waiting for metrics</strong><p>Curves appear automatically once the first step is logged.</p></div>`;
+      return;
+    }
+
+    const availableKeys = state.metricsData.keys.filter((k) => {
+      const byRun = state.metricsData.series[k];
+      return byRun && selected.some((id) => byRun[id] && byRun[id].x && byRun[id].x.length > 0);
+    });
+    if (!availableKeys.length) {
+      teardownAllCharts();
+      const hasPending = selected.some((id) => !state.runSyncState.has(id));
+      container.innerHTML = hasPending
+        ? `<div class="empty"><strong>Loading metrics…</strong></div>`
+        : `<div class="empty"><strong>Waiting for metrics</strong><p>Curves appear automatically once the first step is logged.</p></div>`;
       return;
     }
 
     const filter = state.metricFilter.trim().toLowerCase();
-    const filteredKeys = state.metricsData.keys.filter((k) =>
+    const filteredKeys = availableKeys.filter((k) =>
       !filter || k.toLowerCase().includes(filter)
     );
     if (!filteredKeys.length) {
@@ -1281,15 +1328,23 @@
     state.runs = runs;
 
     if ((autoSelect || hadNoRuns) && state.selectedRunIds.size === 0 && runs.length > 0) {
-      for (const r of runs.slice(0, 6)) state.selectedRunIds.add(r.run_id);
+      for (const r of runs) {
+        if (state.shownRunIds.has(r.run_id)) state.selectedRunIds.add(r.run_id);
+      }
+      for (const r of runs.slice(0, 6)) {
+        if (!state.hiddenRunIds.has(r.run_id)) state.selectedRunIds.add(r.run_id);
+      }
     } else {
       const valid = new Set(runs.map((r) => r.run_id));
+      let pruned = false;
       for (const id of Array.from(state.selectedRunIds)) {
         if (!valid.has(id)) {
           state.selectedRunIds.delete(id);
           state.runSyncState.delete(id);
+          pruned = true;
         }
       }
+      if (pruned) syncAllCharts(false);
     }
 
     renderRunsList();
